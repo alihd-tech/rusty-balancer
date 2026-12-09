@@ -73,8 +73,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 \\
-            --verify-tag \\
-            --title "Rusty Balancer $RELEASE_TAG" \\
-            --notes-file dist/release-notes.md
+        run: gh release create "$RELEASE_TAG" dist/*.tar.gz dist/*.sha256 --verify-tag --title "Rusty Balancer $RELEASE_TAG" --notes-file dist/release-notes.md
