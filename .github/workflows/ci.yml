@@ -61,7 +61,9 @@ jobs:
           print(f"Verified {len(packages)} crates use version {root['version']} and {expected_license}")
           PY
       - name: Packaging script syntax
-        run: bash -n scripts/package.sh scripts/release-check.sh
+        run: |
+          bash -n scripts/package.sh
+          bash -n scripts/release-check.sh
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Unit and integration tests
