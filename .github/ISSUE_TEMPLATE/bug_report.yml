@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible defect in Rusty Balancer.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include credentials, private keys, tokens, personal data, or public-facing exploit details. Follow SECURITY.md for sensitive vulnerabilities.
+  - type: input
+    id: version
+    attributes:
+      label: Version and commit
+      description: Include the release/version and commit SHA.
+      placeholder: "0.1.0 / commit SHA"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, kernel, CPU architecture, Rust version, and deployment mode.
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Provide the smallest deterministic reproduction and a redacted configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or test output
+      description: Redact secrets and sensitive infrastructure details.
+    validations:
+      required: false
