@@ -57,3 +57,27 @@ jobs:
         run: python -m pip install 'aioquic==1.6.1'
       - name: HTTP/3 end-to-end smoke
         run: bash scripts/http3-smoke.sh
+
+  coverage:
+    name: Workspace coverage (LCOV artifact)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Generate workspace coverage report
+        run: cargo llvm-cov --locked --workspace --all-targets --lcov --output-path lcov.info
+      - name: Upload LCOV report
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-workspace-coverage
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 30
