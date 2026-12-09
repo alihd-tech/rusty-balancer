@@ -82,6 +82,8 @@ Use the pull request template and avoid bundling unrelated refactors with behavi
 
 Do not publish exploit details, credentials, private keys, tokens, or live infrastructure configuration in public issues. Follow [SECURITY.md](SECURITY.md) for responsible disclosure.
 
-## License status
+## License
 
-**The repository does not currently publish a root license.** Public visibility does not itself grant permission to use, modify, or redistribute the code. Until the maintainer publishes explicit license terms and contribution terms, please limit participation to issue reports and discussion rather than submitting code intended for inclusion.
+Rusty Balancer is dual-licensed under **MIT OR Apache-2.0**, at your option. The complete license texts are in [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). Every workspace crate inherits the SPDX expression `MIT OR Apache-2.0` from the root workspace package metadata.
+
+By intentionally submitting a contribution for inclusion, you agree that it is offered under the same dual-license terms, unless you clearly state otherwise. Do not submit code unless you have the right to contribute it under these terms. See the Apache-2.0 license for the applicable patent and contribution provisions.
