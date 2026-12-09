@@ -401,6 +401,7 @@ Record the commit, machine, operating system, Rust toolchain, configuration, wor
 | [Build and deployment](docs/release.md) | CI checks, packaging, Docker, systemd, and benchmark procedure |
 | [Roadmap](docs/roadmap.md) | Delivered capabilities and planned engineering work |
 | [Contributing](CONTRIBUTING.md) | Development setup, tests, pull requests, and licensing |
+| [Changelog](CHANGELOG.md) | Version history and release notes |
 | [Security policy](SECURITY.md) | Private vulnerability reporting |
 
 ## Operational scope
