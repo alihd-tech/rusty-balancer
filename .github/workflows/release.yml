@@ -54,7 +54,7 @@ jobs:
           changelog = pathlib.Path("CHANGELOG.md").read_text()
           lines = changelog.splitlines()
           start = next(
-              (i for i, line in enumerate(lines) if re.match(rf"^## {re.escape(version)}(?:\\s|$)", line)),
+              (i for i, line in enumerate(lines) if re.match(rf"^## {re.escape(version)}(?:\s|$)", line)),
               None,
           )
           if start is None:
@@ -63,10 +63,10 @@ jobs:
               (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
               len(lines),
           )
-          notes = "\\n".join(lines[start + 1:end]).strip()
+          notes = "\n".join(lines[start + 1:end]).strip()
           if not notes:
               raise SystemExit(f"CHANGELOG.md section for {version} is empty")
-          pathlib.Path("dist/release-notes.md").write_text(notes + "\\n")
+          pathlib.Path("dist/release-notes.md").write_text(notes + "\n")
           PY
 
       - name: Publish GitHub Release
