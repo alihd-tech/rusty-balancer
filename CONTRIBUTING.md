@@ -1,18 +1,16 @@
 # Contributing to Rusty Balancer
 
-Thank you for taking an interest in Rusty Balancer. The project is an experimental Rust networking engine, and contributions should improve correctness, security, performance, operability, or documentation without overstating production readiness.
+Thank you for helping improve Rusty Balancer. Contributions are welcome across networking correctness, load balancing, security, resource management, observability, performance methodology, documentation, and deployment tooling.
 
-## Project status
-
-The current project line is **0.1.0 development**. HTTP/3 remains experimental, and the project has not undergone an independent security audit. See [SECURITY.md](SECURITY.md), [docs/security.md](docs/security.md), and [docs/release.md](docs/release.md) before proposing deployment-facing changes.
+The workspace version is currently **1.1.0**. HTTP/3 remains experimental. See [Security policy](SECURITY.md), [Security and operational hardening](docs/security.md), and the [Roadmap](docs/roadmap.md) before proposing deployment-facing changes.
 
 ## Development environment
 
-- Stable Rust toolchain (the workspace MSRV is Rust 1.85).
-- Cargo and Git.
-- Python 3 for selected smoke tests.
+- Stable Rust toolchain and Cargo 1.85 or newer.
+- Git.
+- Python 3 for selected smoke tests and the local benchmark harness.
 - OpenSSL for TLS smoke tests.
-- `aioquic==1.6.1` for the HTTP/3 smoke test when the local curl build does not support HTTP/3.
+- `aioquic==1.6.1` when the local curl build does not support HTTP/3.
 
 Clone the repository and validate the default configuration:
 
@@ -22,9 +20,9 @@ cd rusty-balancer
 cargo run --locked -p rusty-balancer -- validate
 ```
 
-## Before opening a pull request
+## Verification
 
-Run the checks relevant to your change:
+Run the core workspace checks before opening a pull request:
 
 ```sh
 cargo fmt --all -- --check
@@ -33,50 +31,57 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-For changes affecting TLS, the management API, TCP/UDP, or HTTP/3, run the corresponding smoke checks. The complete release-candidate gate is:
+For changes affecting TLS, management, TCP/UDP, or HTTP/3, run the relevant smoke tests. The complete verification gate is:
 
 ```sh
+cargo install cargo-audit --locked
 bash scripts/release-check.sh
 ```
 
-The full gate requires the additional tools listed above and `cargo-audit`. A passing CI run does not replace deployment-specific load, fault-injection, or security testing.
+Keep tests local and deterministic. Do not make CI depend on public services, production credentials, private keys, or externally managed upstream availability.
 
 ## Tests and regression coverage
 
-- Add a focused regression test for each fixed bug when the behavior can be tested deterministically.
+- Add a focused regression test for each deterministic bug fix.
 - Add configuration validation tests for accepted and rejected settings.
-- Exercise protocol behavior at the narrowest practical layer, then add an end-to-end smoke test when integration boundaries are involved.
-- Keep network tests local and deterministic. Do not make CI depend on public services or external upstream availability.
-- Avoid tests that require real credentials, private keys, or production infrastructure.
-- Do not use benchmark results as correctness tests. Performance tests should record their environment and workload separately.
+- Test protocol behavior at the narrowest practical layer, then add an end-to-end smoke test when integration boundaries are involved.
+- Include timeout, cancellation, overload, and shutdown cases when changing asynchronous lifetimes.
+- Keep performance benchmarks separate from correctness tests.
+- Avoid tests that require real credentials or production infrastructure.
 
-The CI workflow runs workspace unit tests and dedicated TLS, management, transport, and HTTP/3 smoke checks. A separate coverage job publishes an LCOV artifact. Coverage is initially reported without a percentage gate so that a trustworthy baseline can be reviewed before setting thresholds.
+CI runs formatting, locked compilation, strict Clippy, workspace tests, TLS/management/transport smoke tests, HTTP/3 end-to-end tests, and RustSec advisory scanning. A separate job publishes an LCOV workspace coverage artifact. Coverage is reported without a percentage gate until a reliable baseline is reviewed.
+
+## Architecture and code organization
+
+Preserve the workspace boundaries described in [Architecture](docs/architecture.md). Prefer changes within the crate that owns the behavior. Cross-crate changes should explain why the boundary or interface needs to change.
+
+The [Configuration reference](docs/configuration.md) is the source for TOML field names, defaults, and validation rules. Update examples and documentation whenever configuration behavior changes.
 
 ## Benchmarking evidence
 
-The current `scripts/benchmark.py` is a loopback-only HTTP/1.1 harness. It is not a comprehensive protocol or runtime benchmark suite. When publishing results, include:
+The current `scripts/benchmark.py` is a loopback HTTP/1.1 harness, not a comprehensive protocol benchmark suite. Performance claims must include:
 
 - Commit SHA and build profile.
 - CPU, memory, operating system, and kernel.
 - Rust toolchain version.
-- Exact configuration and workload.
+- Exact configuration, route, payload, and workload.
 - Warm-up, request count, concurrency, and duration.
 - Raw output and the command used to produce it.
 
-Do not claim performance improvements without comparable repeated measurements. See [Release and deployment](docs/release.md).
+Do not claim performance improvements without comparable repeated measurements. See [Build and deployment](docs/release.md) and [Roadmap](docs/roadmap.md).
 
 ## Pull request expectations
 
 A pull request should:
 
-1. Explain the problem and the intended behavior.
-2. Keep changes scoped and preserve the crate boundaries.
+1. Explain the problem and intended behavior.
+2. Keep changes scoped and preserve crate boundaries.
 3. Include tests or explain why tests are not applicable.
-4. Update user-facing and operational documentation when behavior changes.
-5. Call out security, compatibility, configuration, and migration implications.
+4. Update user-facing, configuration, and operational documentation when behavior changes.
+5. Describe security, compatibility, configuration, and migration implications.
 6. Include reproducible benchmark evidence for performance claims.
 
-Use the pull request template and avoid bundling unrelated refactors with behavior changes.
+Use the pull request template and avoid combining unrelated refactors with behavior changes.
 
 ## Security reports
 

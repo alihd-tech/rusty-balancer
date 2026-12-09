@@ -1,6 +1,6 @@
-# TLS and certificate management (P3)
+# TLS and certificate management
 
-TLS is opt-in and HTTP-only P0–P2 configurations remain valid. The existing listen address serves HTTP, while tls.listen is the separate TLS 1.2/1.3 listener. ALPN negotiates HTTP/2 or HTTP/1.1.
+TLS is optional and uses a separate listener from HTTP. The top-level `listen` address continues to serve HTTP, while `tls.listen` serves TLS 1.2/1.3. ALPN negotiates HTTP/2 or HTTP/1.1.
 
 ## Manual certificates
 
@@ -22,7 +22,7 @@ Repeat the [[tls.certificates]] table for different certificates and exact DNS n
 
 ## Native ACME
 
-The separate ACME mode manages account registration, certificate orders, TLS-ALPN-01 validation, cached keys, and renewal via rustls-acme. Configure a single SAN certificate covering the explicitly listed domains in tls.acme.domains. Manual and ACME modes are mutually exclusive for this milestone. Use a staging directory first and switch to production only after validation succeeds; switch to a separate private production cache directory at the same time.
+The separate ACME mode manages account registration, certificate orders, TLS-ALPN-01 validation, cached keys, and renewal via rustls-acme. Configure a single SAN certificate covering the explicitly listed domains in tls.acme.domains. Configure exactly one certificate mode for the TLS listener: manual certificates or ACME. Use a staging directory first and switch to production only after validation succeeds; switch to a separate private production cache directory at the same time.
 
 - Point each configured public DNS name to the server, including relevant IPv6 records.
 - Public TCP 443 must reach the Rusty Balancer TLS listener (directly or through TCP forwarding, not a TLS-terminating CDN). The example uses loopback and must be adapted for real deployment. Do not start a public deployment before hardening.

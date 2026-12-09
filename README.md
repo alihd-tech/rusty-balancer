@@ -1,51 +1,134 @@
 # Rusty Balancer
 
-**A modular reverse proxy and load balancer built in Rust.**
+**A Rust-based traffic data plane for reverse proxying, load balancing, static content, and Layer 4 forwarding.**
 
-[![Rust CI](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml/badge.svg)](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml)
-![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-![Status](https://img.shields.io/badge/status-development-orange)
+[![CI](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml/badge.svg)](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml)
+![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)
+![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-blue)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-Rusty Balancer is a standalone network traffic engine for routing, distributing, and serving application traffic. It brings together an **HTTP reverse proxy**, **application load balancer**, and **static web server** in a modular Rust workspace, with optional HTTPS termination, TCP/UDP forwarding, and experimental HTTP/3 ingress.
+Rusty Balancer is a standalone networking service that receives application traffic, selects a route, and forwards or serves it through a bounded asynchronous runtime. It combines an HTTP reverse proxy, configurable upstream load balancer, static file server, optional TLS termination, a local management API, and independent TCP/UDP forwarding services.
 
-Designed as an independent data plane, Rusty Balancer emphasizes explicit configuration, bounded resource usage, predictable upstream selection, and a locally secured management interface. It can run on its own or serve as a foundation for integration with a broader infrastructure control plane.
+The project is organized as an 11-crate Rust workspace. Its data plane can run independently; a control plane is optional and enabled only when explicitly configured.
 
-> [!IMPORTANT]
-> **Development release — v0.1.0.** The implementation and automated verification cover core functionality, but Rusty Balancer has **not** been independently security-audited or certified for production use. Do not expose this development baseline as an untrusted public edge without additional operational validation and hardening. See [Security and limitations](#security-and-limitations).
+## Capabilities
 
-## Overview
-
-| Capability | What it provides |
+| Area | Functionality |
 | --- | --- |
-| **HTTP traffic routing** | Host-based virtual hosts, longest-prefix path routing, streamed reverse proxying, and static file serving |
-| **Load balancing** | Round robin, weighted round robin, weighted least-connections, and consistent hashing |
-| **Upstream availability** | Configurable active health probes, passive failure ejection, and selection of eligible upstreams for subsequent requests |
-| **TLS and HTTPS** | Rustls TLS termination, SNI-based certificate selection, verified HTTPS upstream connections, and optional ACME TLS-ALPN-01 automation |
-| **Traffic policies** | CIDR access control, explicitly trusted proxy addresses, rate limiting, connection/request limits, body limits, compression, and opt-in public caching |
-| **Real-time connections** | HTTP/1.1 WebSocket proxying, optional TCP forwarding and TLS passthrough, and bounded UDP sessions |
-| **Operations** | Authenticated loopback management API, configuration reload/rollback, endpoint inventory, health/readiness checks, and Prometheus-format metrics |
-| **Modern protocols** | HTTP/1.1 and HTTP/2 ingress, plus **experimental** HTTP/3 over QUIC with manual certificates |
+| HTTP ingress | HTTP/1.1 and cleartext HTTP/2 prior-knowledge ingress |
+| HTTPS ingress | TLS 1.2/1.3, SNI-based certificate selection, and ALPN negotiation for HTTP/1.1 or HTTP/2 |
+| HTTP routing | Exact host matching, longest segment-boundary path-prefix matching, static mounts, and reverse-proxy routes |
+| Load balancing | Round robin, weighted round robin, weighted least-connections, and consistent hashing |
+| Upstream health | Configurable active HTTP health checks, passive failure observation, temporary endpoint ejection, and healthy-endpoint selection |
+| Upstream transport | HTTP/1.1 over HTTP or certificate-verified HTTPS, with pooled upstream connections and streamed request/response bodies |
+| Traffic policy | CIDR allow/deny rules, trusted-proxy handling, request-body limits, rate limiting, response compression, security headers, and bounded caching |
+| Persistent connections | HTTP/1.1 WebSocket proxying; separate TCP forwarding and TLS SNI passthrough |
+| UDP forwarding | Bounded per-client sessions, datagram limits, idle expiry, and source-IP-based selection |
+| HTTP/3 | Optional QUIC ingress using the shared HTTPS application router (experimental; manual certificates) |
+| Management | Optional loopback-only bearer-token API for status, health, metrics, configuration generations, rollback, and cache operations |
+| Operations | Graceful shutdown, structured logs, Prometheus-format metrics, Docker Compose and systemd examples |
 
-### Design goals
+## Architecture
 
-- **Modular by design.** Networking, routing, load balancing, TLS, middleware, control, and observability are implemented as separate crates.
-- **Explicit and reviewable.** Strict TOML validation rejects unknown configuration fields and invalid listener or policy settings.
-- **Resource-aware.** Bounded accepted sockets, request admission, transport sessions, rate-limit state, and cache size help constrain resource consumption.
-- **Operationally controlled.** Changes to routes, pools, and eligible runtime settings can be applied through a revision-checked local control API; listener-level changes require restart.
-- **Independent deployment.** Rusty Balancer does not require a platform controller to serve traffic.
+### Runtime traffic flow
+
+The HTTP, HTTPS, and HTTP/3 listeners converge on the same application router. TCP and UDP are independent Layer 4 services. The management API is isolated on a separate loopback listener.
+
+```mermaid
+flowchart LR
+    C[Clients] --> H[HTTP listener]
+    C --> S[HTTPS listener]
+    C --> Q[HTTP/3 over QUIC]
+    C --> L4[TCP / UDP listeners]
+
+    H --> R[Shared application router]
+    S --> R
+    Q --> R
+
+    R --> M[Host and path matcher]
+    M --> F[Static file handler]
+    M --> P[Upstream pool]
+    P --> LB[Load-balancer selection]
+    LB --> RP[HTTP reverse proxy]
+    RP --> O[HTTP / HTTPS origins]
+
+    L4 --> T[Layer 4 transport runtime]
+    T --> X[TCP / UDP targets]
+
+    A[Local operator] --> API[Loopback management API]
+    API --> CTL[Revisioned control plane]
+    CTL --> R
+    CTL --> OBS[Health and Prometheus metrics]
+```
+
+### Request processing
+
+1. The listener accepts a connection under its configured connection budget.
+2. The HTTP router validates the request authority and derives the client address from the socket peer. Forwarded client-address headers are considered only when the immediate peer belongs to an explicitly configured trusted-proxy CIDR.
+3. The router selects a matching host and path. A host-specific route takes precedence over a host-agnostic route; within that class, the longest matching path prefix wins. Prefix matching respects path-segment boundaries.
+4. A static route serves files from its configured directory. A proxy route selects an eligible upstream using the pool's algorithm and applies the route's policies.
+5. The proxy streams the request and response through a pooled HTTP/1.1 upstream connection. It does not automatically replay a request after forwarding has started.
+6. Response policy and observability are applied before the response is returned.
+
+### Workspace structure
+
+```mermaid
+flowchart TB
+    CLI["balancer-cli<br/>process entry point"]
+    CFG["balancer-config<br/>TOML schema and validation"]
+    HTTP["balancer-http<br/>routing and runtime control"]
+    LB["balancer-lb<br/>selection and health state"]
+    PROXY["balancer-proxy<br/>HTTP upstream client"]
+    MW["balancer-middleware<br/>traffic policies"]
+    TLS["balancer-tls<br/>TLS and ACME"]
+    API["balancer-api<br/>management API"]
+    OBS["balancer-observability<br/>metrics"]
+    L4["balancer-transport<br/>TCP and UDP"]
+    H3["balancer-http3<br/>QUIC ingress"]
+
+    CLI --> CFG
+    CLI --> HTTP
+    CLI --> TLS
+    CLI --> L4
+    CLI --> H3
+    HTTP --> CFG
+    HTTP --> LB
+    HTTP --> PROXY
+    HTTP --> MW
+    HTTP --> OBS
+    PROXY --> LB
+    API --> HTTP
+    L4 --> LB
+    TLS --> CFG
+```
+
+| Crate | Responsibility |
+| --- | --- |
+| `balancer-cli` (`rusty-balancer`) | CLI, process startup, listener binding, signal handling, and graceful shutdown |
+| `balancer-config` | Strict TOML deserialization, defaults, and cross-field validation |
+| `balancer-http` | HTTP routing, request dispatch, immutable runtime generations, and configuration control |
+| `balancer-proxy` | HTTP/1.1 upstream connections, request forwarding, WebSocket relay, and health probes |
+| `balancer-lb` | Endpoint eligibility, leases, active-request accounting, and pool selection |
+| `balancer-middleware` | Client identity, CIDR policies, request limits, rate limiting, cache, and response headers |
+| `balancer-tls` | Rustls listeners, certificate selection, ACME TLS-ALPN-01, and TLS hardening |
+| `balancer-api` | Authenticated local management endpoints |
+| `balancer-observability` | Request and process metrics |
+| `balancer-transport` | TCP forwarding, TLS SNI passthrough, PROXY protocol v1 output, and UDP sessions |
+| `balancer-http3` | QUIC/HTTP/3 ingress adapter that dispatches through the shared HTTPS router |
 
 ## Quick start
 
 ### Requirements
 
-- **Rust and Cargo 1.85 or newer** (current stable recommended)
-- **Git** to clone the repository
-- **curl** for the HTTP examples
-- **Python 3** only for the optional demo backend and selected integration tests
+- Rust and Cargo **1.85 or newer**
+- Git
+- Python 3 for the optional demo upstreams and selected smoke tests
+- OpenSSL for TLS smoke tests
+- Docker Engine and the Compose plugin for the container example
 
-### 1. Clone and validate
+### Build and run
+
+Clone the repository and validate the included configuration:
 
 ```bash
 git clone https://github.com/alihd-tech/rusty-balancer.git
@@ -54,171 +137,233 @@ cd rusty-balancer
 cargo run --locked -p rusty-balancer -- validate
 ```
 
-The default configuration is [`configs/balancer.toml`](configs/balancer.toml). It listens on `127.0.0.1:8080`, serves the included static example at `/`, and forwards `/api` to a local backend pool.
-
-### 2. Start the server
+Start the service:
 
 ```bash
 cargo run --locked -p rusty-balancer -- serve
 ```
 
-In another terminal:
+The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams.
 
-```bash
-curl http://127.0.0.1:8080/
-```
-
-You should receive the included example page. The `/api` route needs the demo backends described below.
-
-### 3. Try load balancing
-
-Start each backend in a separate terminal:
+In separate terminals, start the example upstreams:
 
 ```bash
 python3 scripts/demo-backend.py --port 9001
-```
-
-```bash
 python3 scripts/demo-backend.py --port 9002
 ```
 
-With Rusty Balancer running, send requests through the upstream pool:
+Send requests through the proxy:
 
 ```bash
 for i in 1 2 3 4 5 6; do
-  curl -s http://127.0.0.1:8080/api
-  echo
+  curl -i http://127.0.0.1:8080/api
 done
 ```
 
-The default example assigns weights **2:1** to the two backends and enables active health checks. Newly started backends are eligible after successful probes; the proxy can return `503 Service Unavailable` while no backend is healthy.
-
-To use a different configuration:
+Build an optimized binary:
 
 ```bash
-cargo run --locked -p rusty-balancer -- --config configs/traffic.example.toml validate
-cargo run --locked -p rusty-balancer -- --config configs/traffic.example.toml serve
+cargo build --locked --release -p rusty-balancer
+./target/release/rusty-balancer --version
 ```
 
-## Configuration
+### CLI
 
-Rusty Balancer uses a single TOML configuration file. The following is a minimal example of HTTP proxying, health checks, and a static fallback:
+```text
+rusty-balancer [OPTIONS] [COMMAND]
+
+Options:
+  -c, --config <PATH>   TOML configuration file
+  -h, --help            Print help
+  -V, --version         Print version
+
+Commands:
+  serve                 Start the configured listeners
+  validate              Parse and validate configuration without starting listeners
+```
+
+If no command is supplied, the process starts the service. The default configuration path is `configs/balancer.toml`.
+
+Use a different configuration with:
+
+```bash
+rusty-balancer --config configs/traffic.example.toml validate
+rusty-balancer --config configs/traffic.example.toml serve
+```
+
+Configuration is strict: unknown fields, invalid listener combinations, invalid route targets, and resource-budget violations cause validation to fail before listeners are started.
+
+## Configure routing and upstreams
+
+A configuration has three central concepts:
+
+- **Pools** define upstream origins, selection strategy, endpoint weights, and optional active health checks.
+- **Routes** map an optional hostname and path prefix to exactly one pool or static directory.
+- **Policies** attach limits and behavior to an individual route.
+
+The following example proxies `/api` to a weighted pool and serves static files for the remaining paths on the same host:
 
 ```toml
 listen = "127.0.0.1:8080"
 upstream_timeout_ms = 5000
 
-[pools.app]
+[pools.api]
 algorithm = "weighted_round_robin"
 
-[[pools.app.endpoints]]
+[[pools.api.endpoints]]
 url = "http://127.0.0.1:9001"
 weight = 2
 
-[[pools.app.endpoints]]
+[[pools.api.endpoints]]
 url = "http://127.0.0.1:9002"
 weight = 1
 
-[pools.app.health]
-path = "/"
+[pools.api.health]
+path = "/health"
 interval_ms = 5000
 timeout_ms = 1000
-healthy_threshold = 1
-unhealthy_threshold = 2
+healthy_threshold = 2
+unhealthy_threshold = 3
 
 [[routes]]
+host = "app.example.test"
 path_prefix = "/api"
-pool = "app"
+pool = "api"
 
 [[routes]]
+host = "app.example.test"
 path_prefix = "/"
 static_dir = "examples/public"
 ```
 
-Routes can match a specific host and/or path prefix. Requests to upstreams retain their original path and query string. When a pool has no eligible endpoints, HTTP requests receive `503`. Failover applies to **new selections**, rather than automatically replaying an already forwarded request.
+Validate before starting:
 
-Additional configuration examples are available for [traffic policies](configs/traffic.example.toml), [manual TLS](configs/tls.example.toml), [management](configs/admin.example.toml), [TCP/UDP](configs/transport.example.toml), and [HTTP/3](configs/http3.example.toml).
-
-### Traffic and security controls
-
-The optional `[traffic]` section defines global policy settings. Route-level policies can configure access rules and request limits.
-
-```toml
-[traffic]
-max_connections = 4096
-max_in_flight = 1024
-response_idle_ms = 30000
-trusted_proxies = []
+```bash
+rusty-balancer --config ./balancer.toml validate
+rusty-balancer --config ./balancer.toml serve
 ```
 
-The accepted-connection budget is shared across HTTP and HTTPS, while `max_in_flight` limits admitted requests and upgraded tunnels. Client IP forwarding is trusted **only** from explicitly configured proxy CIDRs. Configure trusted proxies narrowly and keep any static-file root read-only to untrusted processes.
+### Routing behavior
 
-For rate limiting, cache eligibility, WebSocket settings, response compression, and other policy details, see [Traffic policies](docs/traffic.md).
+- Hostnames are normalized to lowercase. Wildcard host routes are not supported.
+- Host-specific routes take precedence over host-agnostic routes.
+- The longest matching path prefix wins, using segment-boundary matching. For example, `/api` matches `/api/users` but not `/apix`.
+- A route must define exactly one of `pool` or `static_dir`.
+- Proxy routes preserve the original request path and query string.
+- Static mounts remove the matched mount prefix before resolving the file path.
+- Each upstream URL must be an HTTP or HTTPS origin. Put path-based routing in the route table, not in the upstream URL.
 
-## TLS, HTTP/3, and network transports
+See [Configuration reference](docs/configuration.md) for all fields, defaults, validation rules, and complete examples.
 
-**HTTPS** is optional. Manual certificates use Rustls with SNI-based selection; ACME mode supports TLS-ALPN-01 issuance and renewal for explicitly configured domains. The project also supports verified HTTPS connections to origin servers and optional HTTP-to-HTTPS redirects. See [TLS and certificate management](docs/tls.md).
+## Load balancing and health
 
-**HTTP/3** is experimental. It runs over QUIC with TLS 1.3 and currently requires manual certificates. It does not yet support ACME-managed QUIC certificates, automatic Alt-Svc advertisement, or certificate hot reload. See [Network transports](docs/transport.md).
+The supported HTTP pool algorithms are:
 
-**TCP and UDP** forwarding are separate, opt-in listeners. TCP includes optional SNI passthrough routing and outbound PROXY protocol v1. UDP forwarding is session-based and should only be enabled behind restrictive network policies. See [TCP/UDP example configuration](configs/transport.example.toml).
+| Strategy | Behavior |
+| --- | --- |
+| `round_robin` | Distribute new selections across eligible endpoints in rotation |
+| `weighted_round_robin` | Select endpoints in proportion to configured weights |
+| `least_connections` | Prefer the endpoint with the lowest active-request-to-weight ratio |
+| `consistent_hash` | Use a weighted consistent-hash ring keyed by the effective client IP |
 
-## Management and observability
+Active HTTP health checks are enabled per pool with a `[pools.<name>.health]` table. Endpoints become eligible after the configured success threshold and are marked unhealthy after the configured failure threshold. Without active checks, endpoints are initially selectable but readiness is not verified until an upstream response has been observed.
 
-An **optional, authenticated management API** runs on a separate **loopback-only** listener. It provides:
+Passive failure observation ejects an endpoint after three consecutive failures for a 15-second cooldown. This affects subsequent selections; requests are not automatically replayed to another endpoint after forwarding has begun.
 
-- Health and readiness endpoints, upstream/route inventory, and Prometheus-format metrics
-- Revision-checked in-memory configuration updates, reload, and rollback
-- Cache purging and manual TLS certificate reload
+## Traffic policies
 
-The control API is **disabled by default** and requires a private bearer-token file when enabled. Never expose it directly to the public internet.
+Global controls are configured under `[traffic]`:
 
-See [Management API documentation](docs/management.md) for setup, authentication, endpoints, and the distinction between hot-reloadable and restart-only settings.
+| Setting | Default | Purpose |
+| --- | ---: | --- |
+| `max_in_flight` | `1024` | Concurrent admitted HTTP requests and upgraded tunnels |
+| `max_connections` | `4096` | Shared accepted-socket budget for HTTP and HTTPS, including TLS handshakes |
+| `response_idle_ms` | `30000` | Maximum idle interval while polling an upstream response body |
+| `compression` | `false` | Enable gzip, Brotli, and Zstandard response compression |
+| `security_headers` | `false` | Add baseline security response headers |
+| `trusted_proxies` | `[]` | CIDRs allowed to supply a trusted forwarding chain |
+
+Route policies can add:
+
+- `allow` and `deny` CIDR lists. Deny rules take precedence.
+- `max_body_bytes` and `body_timeout_ms` for bounded request buffering.
+- A per-route token-bucket `rate_limit`.
+- A conservative in-memory `cache` for explicitly public proxy responses.
+- HTTP/1.1 `websocket` forwarding with a bounded maximum lifetime.
+
+The defaults are intentionally explicit: compression and security headers are off until configured. Do not enable public caching for personalized or credential-dependent responses. Configure trusted proxy CIDRs narrowly; never trust all sources.
+
+See [Traffic policies](docs/traffic.md) and [Configuration reference](docs/configuration.md).
+
+## TLS, management, and Layer 4 services
+
+### TLS and HTTPS
+
+TLS is optional and uses a separate listener from HTTP. Manual certificates support exact configured DNS names, SNI selection, TLS 1.2/1.3, and ALPN negotiation for HTTP/1.1 or HTTP/2. Native ACME uses TLS-ALPN-01 validation and requires the public service to be reachable on TCP port 443.
+
+HTTPS upstream connections use normal certificate and hostname verification with Mozilla WebPKI roots. Custom CA configuration, mutual TLS, and HTTP/2 upstream connections are not currently implemented.
+
+See [TLS and certificate management](docs/tls.md).
+
+### Management API
+
+The management API is disabled unless an `[admin]` section is configured. It must bind to a distinct loopback address and requires a private bearer-token file.
+
+```bash
+install -d -m 700 state
+umask 077
+openssl rand -hex 32 > state/admin.token
+chmod 600 state/admin.token
+```
+
+Example configuration:
+
+```toml
+[admin]
+listen = "127.0.0.1:9090"
+token_file = "state/admin.token"
+```
+
+Start the service with that configuration, then query its status:
+
+```bash
+TOKEN="$(cat state/admin.token)"
+curl -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:9090/v1/status
+```
+
+The API exposes health, readiness, Prometheus metrics, route and upstream inventory, revision-checked configuration apply/reload/rollback, cache purge, and manual certificate reload. Configuration changes are process-local and are not written back to disk. Listener, TLS identity, transport, HTTP/3, admin, and global admission-limit changes require a restart.
+
+See [Management API](docs/management.md).
+
+### TCP, UDP, and HTTP/3
+
+TCP and UDP listeners are independent of HTTP routes. They use literal socket-address targets and support round robin, weighted round robin, least-connections, and consistent hashing. TCP supports bounded relaying, exact SNI-based TLS passthrough, and optional outbound PROXY protocol v1. UDP uses bounded per-client sessions and should be restricted with explicit ACLs when listening beyond loopback.
+
+HTTP/3 is an optional QUIC ingress adapter. It requires manual TLS certificates and UDP reachability, then dispatches requests through the shared HTTPS router. It remains experimental and does not currently support ACME, automatic Alt-Svc advertisement, or QUIC certificate hot reload.
+
+See [Network transports](docs/transport.md).
 
 ## Deployment
 
 ### Docker Compose
 
-The included Compose configuration builds the image locally and publishes HTTP **only on the host loopback interface**:
+From the repository root:
 
 ```bash
 docker compose -f deploy/compose.yaml up --build
 curl http://127.0.0.1:8080/
 ```
 
-The sample image runs as an unprivileged user with a read-only filesystem. It uses a container-specific static configuration; adapt networking, upstream addresses, certificates, volumes, and ports before deploying custom services. In a container, `127.0.0.1` refers to the container itself, not the host.
+The sample image serves the included static site. The Compose file binds only to host loopback, runs as UID 10001, drops Linux capabilities, uses a read-only root filesystem, and applies container resource limits. Adapt the image configuration and network exposure deliberately before routing application traffic.
 
 ### Linux service
 
-A systemd deployment example is included under [`deploy/systemd/`](deploy/systemd/). Use a dedicated service account and review the file, certificate, firewall, and resource-limit requirements before use.
+The repository includes a systemd unit and a loopback-safe configuration example under `deploy/systemd/`. Follow the installation and ownership guidance in [Release and deployment](docs/release.md). Keep configuration, token, certificate, and ACME state files outside static content directories.
 
-See [Release and deployment](docs/release.md) for packaging, checksums, runtime examples, and benchmark tooling. **No production-ready public release is claimed.**
+## Verification and benchmarks
 
-## Project structure
-
-```text
-crates/
-  balancer-cli/             CLI, listener startup, shutdown
-  balancer-config/          Strict TOML parsing and validation
-  balancer-http/            HTTP routing and runtime control
-  balancer-proxy/           HTTP upstream proxy and WebSocket relay
-  balancer-lb/              Upstream selection and health state
-  balancer-tls/             Rustls, certificates, and ACME
-  balancer-middleware/      Access rules, rate limiting, caching
-  balancer-api/             Authenticated local management API
-  balancer-observability/   HTTP metrics and telemetry
-  balancer-transport/       TCP and UDP forwarding
-  balancer-http3/           Experimental HTTP/3 over QUIC
-configs/                    Example TOML configurations
-deploy/                     Docker and systemd deployment examples
-docs/                       Design, security, and operational guides
-scripts/                    Tests, smoke checks, packaging, benchmarks
-examples/                   Demo backend and static website
-```
-
-## Development and verification
-
-The repository includes a committed `Cargo.lock` and GitHub Actions workflows for formatting, locked compilation, strict Clippy, workspace tests, integration smoke checks, HTTP/3, and RustSec advisory scanning.
+Run the core workspace checks:
 
 ```bash
 cargo fmt --all -- --check
@@ -227,54 +372,55 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-For the broader release-candidate gate:
+Run the complete release gate (including TLS, management, transport, HTTP/3 smoke tests, and RustSec audit):
 
 ```bash
+cargo install cargo-audit --locked
 bash scripts/release-check.sh
 ```
 
-The full gate requires additional tools, including OpenSSL, Python, and an HTTP/3-capable client (either a suitable curl build or the `aioquic` Python package). See [Release and deployment](docs/release.md). A passing local test suite is **not** a substitute for deployment-specific load, fault, or security testing.
+The current benchmark harness is a loopback HTTP/1.1 test tool:
+
+```bash
+python3 scripts/benchmark.py --requests 10000 --concurrency 32
+```
+
+Record the commit, machine, operating system, Rust toolchain, configuration, workload, warm-up, concurrency, and raw output when comparing results. This harness does not measure HTTP/2, HTTP/3, or multi-host production workloads.
 
 ## Documentation
 
-| Guide | Contents |
+| Guide | Description |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Request flow, component boundaries, routing and proxy behavior |
-| [Traffic policies](docs/traffic.md) | Limits, access controls, WebSockets, compression and caching |
-| [TLS and certificates](docs/tls.md) | Manual PEM certificates, ACME, SNI and redirects |
-| [Management API](docs/management.md) | Authentication, metrics, readiness and live configuration |
-| [Network transports](docs/transport.md) | TCP/UDP forwarding, TLS passthrough and experimental HTTP/3 |
-| [Security](docs/security.md) | Threat assumptions, hardening guidance and current limitations |
-| [Release and deployment](docs/release.md) | CI, smoke tests, Docker, systemd and packaging |
-| [Roadmap](docs/roadmap.md) | Milestones and planned platform integration |
+| [Architecture](docs/architecture.md) | Runtime boundaries, request flow, crate relationships, and control plane |
+| [Configuration reference](docs/configuration.md) | TOML sections, fields, defaults, constraints, and reload behavior |
+| [Traffic policies](docs/traffic.md) | Access control, request limits, rate limiting, cache, and WebSockets |
+| [TLS and certificates](docs/tls.md) | Manual certificates, ACME, SNI, redirects, and HTTPS upstreams |
+| [Management API](docs/management.md) | Authentication, endpoints, revisions, configuration changes, and metrics |
+| [Network transports](docs/transport.md) | TCP/UDP forwarding, SNI passthrough, PROXY protocol, and HTTP/3 |
+| [Security and hardening](docs/security.md) | Security boundaries, operational assumptions, and known gaps |
+| [Build and deployment](docs/release.md) | CI checks, packaging, Docker, systemd, and benchmark procedure |
+| [Roadmap](docs/roadmap.md) | Delivered capabilities and planned engineering work |
+| [Contributing](CONTRIBUTING.md) | Development setup, tests, pull requests, and licensing |
+| [Changelog](CHANGELOG.md) | Version history and release notes |
+| [Security policy](SECURITY.md) | Private vulnerability reporting |
 
-## Security and limitations
+## Operational scope
 
-Rusty Balancer is currently a **development-stage traffic engine**, not a drop-in replacement for a fully hardened public-facing edge proxy.
+Rusty Balancer provides application-level resource limits and traffic controls; these do not replace host firewalling, network-level DDoS protection, deployment-specific load testing, or independent security review.
 
-- Safeguards such as resource caps and static path checks do not replace a restrictive firewall, immutable static roots, proper certificate management, and deployment-specific testing.
-- The management plane must remain local and accessible only to trusted administrators.
-- HTTP/3 and TCP/UDP capabilities have documented limitations. Some networking and observability features still require further hardening.
-- The RustSec audit configuration documents narrowly scoped exceptions for two **unmaintained** upstream dependencies; review [the hardening notes](docs/hardening.md) and [security guidance](docs/security.md) before deployment.
+Important implementation boundaries:
 
-Report security-sensitive findings responsibly through the repository's maintainers rather than posting exploit details publicly.
+- HTTP/2 is supported for inbound cleartext prior knowledge and TLS ingress. Upstream connections currently use HTTP/1.1.
+- HTTPS upstreams use the system's bundled Mozilla WebPKI roots. Custom CA bundles and mTLS are not implemented.
+- HTTP/3 is experimental, uses manual certificates, and does not yet support ACME integration, Alt-Svc automation, or certificate hot reload.
+- TCP and UDP targets are literal socket addresses. Active Layer 4 health probes are not implemented; UDP failover is not implemented.
+- The management API is loopback-only, bearer-token protected, and has no RBAC or remote management transport.
+- Runtime configuration changes are in-memory. Save the desired TOML separately; restart-only settings cannot be changed through the API.
+- The cache is process-local and intentionally conservative. It does not provide distributed invalidation or request collapsing.
+- The repository does not publish an independent third-party security audit or performance certification.
 
----
-
-**Rusty Balancer** is being developed as a standalone, modular traffic data plane, with future integration into infrastructure management platforms—including Server OS—as a longer-term direction. See the [roadmap](docs/roadmap.md).
-
-## Contributing
-
-Contributions should follow the project's development and security practices. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and use the repository's issue and pull request templates.
-
-Rusty Balancer is dual-licensed under **MIT OR Apache-2.0**, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE), and read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting code.
-
-## Test coverage
-
-GitHub Actions runs formatting, locked workspace compilation, strict Clippy, workspace unit tests, TLS/management/transport smoke checks, HTTP/3 end-to-end smoke tests, and a RustSec advisory audit. A separate CI job publishes an LCOV workspace coverage report as a downloadable workflow artifact.
-
-Coverage is initially reported without a percentage threshold. The baseline should be reviewed before a minimum is enforced. See [Contributing](CONTRIBUTING.md) for the test matrix and contribution expectations.
+Review [Security and hardening](docs/security.md) before exposing listeners beyond a trusted network.
 
 ## License
 
-Rusty Balancer is dual-licensed under **MIT OR Apache-2.0**, at your option. You may choose either license when using, modifying, or distributing the project. See the complete terms in [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). The workspace and all crates declare the SPDX expression `MIT OR Apache-2.0`.
+Rusty Balancer is dual-licensed under **MIT OR Apache-2.0**, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

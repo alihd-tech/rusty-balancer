@@ -1,4 +1,4 @@
-# Network transports (P6)
+# Network transports
 
 TCP and UDP listeners are optional, configured at startup, and independent of HTTP routes. Listener ports are checked for collisions within each transport. TCP and UDP can share a numeric port. Changes require restart; the HTTP control plane rejects attempts to change these listeners by hot reload.
 
@@ -9,7 +9,7 @@ TCP supports bounded concurrency, connection/ClientHello deadlines, bidirectiona
 UDP creates a connected upstream socket per client address/port and a bounded queue of eight datagrams. Source IP determines the hash selection, and the session holds its upstream lease until expiry. Over-limit or saturated datagrams are dropped. Idle and lifetime deadlines release sockets. Non-loopback UDP listeners require an explicit non-universal allowlist. Only use on trusted/private networks or with restrictive ACLs to avoid UDP reflection/amplification; do not expose a generic UDP proxy publicly.
 
 ## HTTP/3 (experimental)
-Enable the http3 table with manual TLS certificates and UDP reachability. See configs/http3.example.toml. It uses Quinn and h3, TLS 1.3, ALPN h3, address validation, disabled early data and migration, and bounded connection/stream/request/body resources. Requests use the existing HTTPS router and traffic policies. HTTP/3 ingress buffers request bodies to a configured cap before dispatch, with a whole-request deadline; response data streams. HTTP/3 CONNECT, WebTransport, request/response trailers, upstream HTTP/3, ACME integration, Alt-Svc auto-advertisement and QUIC certificate hot reload are not implemented. Use a manual certificate with a trusted domain and restart HTTP/3 to refresh it. Direct HTTP/3 clients can connect without Alt-Svc. HTTP/3 forwarding is experimental until end-to-end verification.
+Enable the http3 table with manual TLS certificates and UDP reachability. See configs/http3.example.toml. It uses Quinn and h3, TLS 1.3, ALPN h3, address validation, disabled early data and migration, and bounded connection/stream/request/body resources. Requests use the existing HTTPS router and traffic policies. HTTP/3 ingress buffers request bodies to a configured cap before dispatch, with a whole-request deadline; response data streams. HTTP/3 CONNECT, WebTransport, request/response trailers, upstream HTTP/3, ACME integration, Alt-Svc auto-advertisement and QUIC certificate hot reload are not implemented. Use a manual certificate with a trusted domain and restart HTTP/3 to refresh it. Direct HTTP/3 clients can connect without Alt-Svc. HTTP/3 ingress remains experimental even though the repository's CI includes an end-to-end smoke test.
 
 Example SNI service (separate TCP listener from the HTTP/TLS server):
 
