@@ -132,4 +132,16 @@ For a version update:
 4. Confirm `rusty-balancer --version`, package archive naming, README badge, and release notes.
 5. Create and publish a tag/release only after review of artifacts, checksums, signatures, and provenance.
 
-No automatic public release or artifact signing is performed by the local packaging script.
+The local packaging script does not create a tag or publish a release. The `.github/workflows/release.yml` workflow publishes a GitHub Release when a `v*` tag is pushed. It verifies that the tag matches the workspace version, builds the archive, runs tests and the RustSec audit, extracts the matching changelog section, and attaches the archive and checksum. The published archive is unsigned and has no provenance attestation; the SHA-256 checksum detects accidental corruption but does not authenticate the publisher.
+
+After merging the release workflow, publish a version with an annotated tag on the reviewed `main` commit:
+
+```bash
+git fetch origin
+git checkout main
+git pull --ff-only origin main
+git tag -a v1.1.0 -m "Rusty Balancer v1.1.0"
+git push origin v1.1.0
+```
+
+The tag push starts the release workflow. Wait for its checks and confirm the GitHub Release contains both the Linux archive and its `.sha256` file before announcing the release.
