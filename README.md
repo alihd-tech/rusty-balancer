@@ -5,6 +5,7 @@
 [![Rust CI](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml/badge.svg)](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)
 ![Version](https://img.shields.io/badge/version-0.1.0-blue)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 ![Status](https://img.shields.io/badge/status-development-orange)
 
 Rusty Balancer is a standalone network traffic engine for routing, distributing, and serving application traffic. It brings together an **HTTP reverse proxy**, **application load balancer**, and **static web server** in a modular Rust workspace, with optional HTTPS termination, TCP/UDP forwarding, and experimental HTTP/3 ingress.
@@ -266,7 +267,7 @@ Report security-sensitive findings responsibly through the repository's maintain
 
 Contributions should follow the project's development and security practices. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and use the repository's issue and pull request templates.
 
-The current license status is documented in the contribution guide. A public repository is not automatically licensed for reuse or redistribution.
+Rusty Balancer is dual-licensed under **MIT OR Apache-2.0**, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE), and read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting code.
 
 ## Test coverage
 
