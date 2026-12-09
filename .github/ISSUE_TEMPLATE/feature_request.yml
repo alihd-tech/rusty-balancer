@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose a focused improvement to Rusty Balancer.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What user or operational problem should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected behavior and any relevant configuration or API changes.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: textarea
+    id: impact
+    attributes:
+      label: Operational, security, and compatibility impact
+      description: Consider resource use, failure modes, protocol compatibility, and safe defaults.
+    validations:
+      required: true

@@ -5,6 +5,7 @@
 [![Rust CI](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml/badge.svg)](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml)
 ![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)
 ![Version](https://img.shields.io/badge/version-0.1.0-blue)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 ![Status](https://img.shields.io/badge/status-development-orange)
 
 Rusty Balancer is a standalone network traffic engine for routing, distributing, and serving application traffic. It brings together an **HTTP reverse proxy**, **application load balancer**, and **static web server** in a modular Rust workspace, with optional HTTPS termination, TCP/UDP forwarding, and experimental HTTP/3 ingress.
@@ -261,3 +262,19 @@ Report security-sensitive findings responsibly through the repository's maintain
 ---
 
 **Rusty Balancer** is being developed as a standalone, modular traffic data plane, with future integration into infrastructure management platforms—including Server OS—as a longer-term direction. See the [roadmap](docs/roadmap.md).
+
+## Contributing
+
+Contributions should follow the project's development and security practices. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and use the repository's issue and pull request templates.
+
+Rusty Balancer is dual-licensed under **MIT OR Apache-2.0**, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE), and read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting code.
+
+## Test coverage
+
+GitHub Actions runs formatting, locked workspace compilation, strict Clippy, workspace unit tests, TLS/management/transport smoke checks, HTTP/3 end-to-end smoke tests, and a RustSec advisory audit. A separate CI job publishes an LCOV workspace coverage report as a downloadable workflow artifact.
+
+Coverage is initially reported without a percentage threshold. The baseline should be reviewed before a minimum is enforced. See [Contributing](CONTRIBUTING.md) for the test matrix and contribution expectations.
+
+## License
+
+Rusty Balancer is dual-licensed under **MIT OR Apache-2.0**, at your option. You may choose either license when using, modifying, or distributing the project. See the complete terms in [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). The workspace and all crates declare the SPDX expression `MIT OR Apache-2.0`.

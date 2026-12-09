@@ -30,6 +30,29 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Locked workspace compilation
         run: cargo check --locked --workspace
+      - name: Verify workspace license metadata
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          metadata = json.loads(subprocess.check_output([
+              "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"
+          ]))
+          packages = [
+              package for package in metadata["packages"]
+              if "/crates/" in package["manifest_path"]
+          ]
+          expected = "MIT OR Apache-2.0"
+          assert len(packages) == 11, f"expected 11 workspace crates, found {len(packages)}"
+          mismatches = [
+              f"{package['name']}: {package.get('license')!r}"
+              for package in packages
+              if package.get("license") != expected
+          ]
+          assert not mismatches, "license metadata mismatch: " + ", ".join(mismatches)
+          print(f"Verified {len(packages)} crates declare {expected}")
+          PY
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Unit and integration tests
@@ -57,3 +80,27 @@ jobs:
         run: python -m pip install 'aioquic==1.6.1'
       - name: HTTP/3 end-to-end smoke
         run: bash scripts/http3-smoke.sh
+
+  coverage:
+    name: Workspace coverage (LCOV artifact)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Generate workspace coverage report
+        run: cargo llvm-cov --locked --workspace --all-targets --lcov --output-path lcov.info
+      - name: Upload LCOV report
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-workspace-coverage
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 30
