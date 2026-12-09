@@ -17,7 +17,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/$name/bin" "$tmp/$name/docs" "$tmp/$name/deploy" dist
 install -m 0755 target/release/rusty-balancer "$tmp/$name/bin/rusty-balancer"
-cp README.md Cargo.lock "$tmp/$name/"
+cp README.md Cargo.lock LICENSE-MIT LICENSE-APACHE "$tmp/$name/"
 cp docs/*.md "$tmp/$name/docs/"
 cp -r deploy/systemd "$tmp/$name/deploy/"
 mkdir -p "$tmp/$name/configs" "$tmp/$name/examples/public"
