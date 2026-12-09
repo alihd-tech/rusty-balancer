@@ -1,19 +1,60 @@
-# P0/P1 hardening status
+# Security hardening and verification
 
-The first release gate is **reproducibility**. The generated `Cargo.lock` must be committed.
-The branch bootstrap workflow generated and committed a `Cargo.lock` using the Rust toolchain.
-On future dependency updates, generate a fresh lockfile using:
+This document records the security controls implemented in the current codebase, the automated checks that exercise them, and the remaining work required for higher-assurance deployments.
 
-```sh
-cargo generate-lockfile
-git add Cargo.lock && git commit -m "chore: pin Rust dependencies"
-```
+## Dependency and build integrity
 
-Rust CI requires locked compilation, formatting, Clippy, tests and RustSec audit. The audit gate denies new advisories. `.cargo/audit.toml` narrowly exempts two upstream **unmaintained-only** warnings with no available fixed version (`chrono` transitively through `rustls-acme`, and the direct `rustls-pemfile` dependency); these are explicitly tracked technical debt and must be removed when the dependencies can be migrated. Security-vulnerability advisories remain blocking.
-The HTTP/3 smoke job uses a certificate-verifying `aioquic` test client where an HTTP/3-enabled curl is unavailable; a failed HTTP/3 request remains a CI failure.
-Do not consider this change ready for production while these jobs are failing,
-missing, or unverified.
+The repository commits `Cargo.lock` and CI uses locked Cargo operations. Formatting, workspace compilation, strict Clippy, tests, protocol smoke checks, and RustSec advisory scanning are part of the CI workflow.
 
-P1 adds a public accepted-connection budget, health/readiness distinction,
-passive HTTP endpoint ejection, optional explicitly trusted forwarding proxies,
-and static-file symlink escape checks. See the config example and security docs.
+The RustSec policy in `.cargo/audit.toml` narrowly exempts two unmaintained-dependency notices for which no fixed version is currently available: the transitive `chrono` dependency through `rustls-acme`, and the direct `rustls-pemfile` dependency. These are tracked dependency-maintenance items. Vulnerability advisories remain blocking.
+
+The HTTP/3 smoke job uses a certificate-verifying `aioquic` client when an HTTP/3-enabled curl is unavailable. The smoke test is a required verification step for changes to HTTP/3 behavior.
+
+## Implemented controls
+
+- HTTP and HTTPS share a configured accepted-socket budget. The permit is acquired before TLS handshake work.
+- The HTTP application has a separate in-flight request and upgraded-tunnel budget.
+- The management listener is loopback-only, bearer-token protected, and has independent connection and request admission limits.
+- HTTP/1 headers, TLS handshakes, request bodies, response-body polling, QUIC connections, HTTP/3 requests, TCP sessions, and UDP sessions have bounded resource or time policies.
+- Trusted forwarding headers are accepted only from explicitly configured proxy CIDRs.
+- Static-file traversal and symlink components are checked; static roots should be read-only to untrusted processes.
+- Rate-limit client tables, cache storage, transport sessions, and QUIC request bodies have configured capacity limits.
+- TCP TLS passthrough inspects a bounded ClientHello and forwards the original bytes without terminating TLS.
+- Management configuration mutations use revision checks and immutable runtime generations.
+
+These controls reduce application-level resource and trust risks. They do not provide network-level DDoS protection or eliminate deployment-specific threats.
+
+## Dependency exceptions
+
+Review `.cargo/audit.toml` whenever dependencies change. The two unmaintained-only exceptions should be removed when compatible maintained dependency paths become available. Do not broaden the exception policy to suppress security vulnerability advisories.
+
+## Deployment checklist
+
+Before placing listeners on an untrusted network:
+
+1. Run `bash scripts/release-check.sh` from a clean checkout.
+2. Review RustSec output and the documented unmaintained dependency exceptions.
+3. Run load, slow-client, malformed-request, connection-reset, and shutdown-under-load tests on the target environment.
+4. Verify TLS certificates, hostname coverage, renewal, and redirect behavior with the actual DNS and network path.
+5. Keep the management listener on loopback and protect the token file with restrictive permissions.
+6. Keep static roots read-only to the service's untrusted peers and separate from configuration, credentials, and ACME state.
+7. Use explicit upstream destinations and narrowly scoped trusted-proxy and UDP allowlists.
+8. Apply host firewalling, resource limits, monitoring, and an external DDoS strategy appropriate to the deployment.
+9. Review the systemd or container security profile and confirm all mounted paths have the intended ownership.
+10. Conduct an independent security review for deployments with high availability or sensitive traffic requirements.
+
+## Known gaps
+
+The following capabilities are not currently implemented or are incomplete:
+
+- Socket-write and downstream backpressure deadlines.
+- Comprehensive TCP/UDP metrics and byte accounting.
+- Active Layer 4 health probes and UDP failover.
+- HTTP/2 upstream connections, custom upstream CA roots, and upstream mutual TLS.
+- HTTP/3 ACME integration, automatic Alt-Svc advertisement, and QUIC certificate hot reload.
+- Certificate expiry visibility and a complete lifecycle API.
+- Distributed cache invalidation and request collapsing.
+- Signed release artifacts and provenance attestations.
+- Independent third-party security audit or certification.
+
+See [Security and operational hardening](security.md) for runtime assumptions and [Roadmap](roadmap.md) for planned work.
