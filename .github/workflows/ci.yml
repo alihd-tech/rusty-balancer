@@ -30,7 +30,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Locked workspace compilation
         run: cargo check --locked --workspace
-      - name: Verify workspace license metadata
+      - name: Verify workspace package metadata
         run: |
           python3 - <<'PY'
           import json
@@ -43,16 +43,25 @@ jobs:
               package for package in metadata["packages"]
               if "/crates/" in package["manifest_path"]
           ]
-          expected = "MIT OR Apache-2.0"
           assert len(packages) == 11, f"expected 11 workspace crates, found {len(packages)}"
-          mismatches = [
+          root = next(package for package in packages if package["name"] == "rusty-balancer")
+          expected_license = "MIT OR Apache-2.0"
+          license_mismatches = [
               f"{package['name']}: {package.get('license')!r}"
               for package in packages
-              if package.get("license") != expected
+              if package.get("license") != expected_license
           ]
-          assert not mismatches, "license metadata mismatch: " + ", ".join(mismatches)
-          print(f"Verified {len(packages)} crates declare {expected}")
+          version_mismatches = [
+              f"{package['name']}: {package['version']!r}"
+              for package in packages
+              if package["version"] != root["version"]
+          ]
+          assert not license_mismatches, "license metadata mismatch: " + ", ".join(license_mismatches)
+          assert not version_mismatches, "workspace version mismatch: " + ", ".join(version_mismatches)
+          print(f"Verified {len(packages)} crates use version {root['version']} and {expected_license}")
           PY
+      - name: Packaging script syntax
+        run: bash -n scripts/package.sh scripts/release-check.sh
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Unit and integration tests
