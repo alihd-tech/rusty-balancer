@@ -1,4 +1,4 @@
-# Management plane (P5)
+# Management API
 
 The management listener is disabled by default and must bind to a distinct loopback port. Every defined endpoint, including health and metrics, requires a bearer token. No CORS support; no management endpoints mounted on the data listener. Use SSH tunneling or a separately secured local controller rather than exposing this port remotely. The token is loaded once from a private regular file and compared as a constant-time SHA-256 digest; restart to rotate it. Use a high-entropy randomly generated token.
 
@@ -44,4 +44,4 @@ Use a trusted local administrator only: the complete TOML API has authority to r
 
 Run the local end-to-end smoke test with `ADMIN_SMOKE=1 bash scripts/check.sh` (requires curl and OpenSSL). The authenticated management request budget is eight concurrent requests with a 15-second asynchronous deadline. Never include tokens in logs or public files.
 
-P6 adds restart-only TCP/UDP and HTTP/3 settings. Manual certificate reload affects the TCP HTTPS listener only; restart to change the QUIC certificate. Readiness and metrics do not yet reflect L4 listener health.
+TCP/UDP listeners and HTTP/3 settings are restart-only. Manual certificate reload affects the TCP HTTPS listener only; restart to change the QUIC certificate. Readiness and metrics do not yet reflect Layer 4 listener health.
