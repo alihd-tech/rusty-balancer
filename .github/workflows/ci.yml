@@ -30,6 +30,29 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Locked workspace compilation
         run: cargo check --locked --workspace
+      - name: Verify workspace license metadata
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          metadata = json.loads(subprocess.check_output([
+              "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"
+          ]))
+          packages = [
+              package for package in metadata["packages"]
+              if "/crates/" in package["manifest_path"]
+          ]
+          expected = "MIT OR Apache-2.0"
+          assert len(packages) == 11, f"expected 11 workspace crates, found {len(packages)}"
+          mismatches = [
+              f"{package['name']}: {package.get('license')!r}"
+              for package in packages
+              if package.get("license") != expected
+          ]
+          assert not mismatches, "license metadata mismatch: " + ", ".join(mismatches)
+          print(f"Verified {len(packages)} crates declare {expected}")
+          PY
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Unit and integration tests
