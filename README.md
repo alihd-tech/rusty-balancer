@@ -261,3 +261,15 @@ Report security-sensitive findings responsibly through the repository's maintain
 ---
 
 **Rusty Balancer** is being developed as a standalone, modular traffic data plane, with future integration into infrastructure management platforms—including Server OS—as a longer-term direction. See the [roadmap](docs/roadmap.md).
+
+## Contributing
+
+Contributions should follow the project's development and security practices. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and use the repository's issue and pull request templates.
+
+The current license status is documented in the contribution guide. A public repository is not automatically licensed for reuse or redistribution.
+
+## Test coverage
+
+GitHub Actions runs formatting, locked workspace compilation, strict Clippy, workspace unit tests, TLS/management/transport smoke checks, HTTP/3 end-to-end smoke tests, and a RustSec advisory audit. A separate CI job publishes an LCOV workspace coverage report as a downloadable workflow artifact.
+
+Coverage is initially reported without a percentage threshold. The baseline should be reviewed before a minimum is enforced. See [Contributing](CONTRIBUTING.md) for the test matrix and contribution expectations.
