@@ -430,6 +430,7 @@ Record the commit, machine, operating system, Rust toolchain, configuration, wor
 | [Traffic policies](docs/traffic.md) | Access control, request limits, rate limiting, cache, and WebSockets |
 | [TLS and certificates](docs/tls.md) | Manual certificates, ACME, SNI, redirects, and HTTPS upstreams |
 | [Management API](docs/management.md) | Authentication, endpoints, revisions, configuration changes, and metrics |
+| [Operator CLI](docs/operator-cli.md) | Native commands, credentials, SSH tunneling, JSON output, and revision-safe operations |
 | [Network transports](docs/transport.md) | TCP/UDP forwarding, SNI passthrough, PROXY protocol, and HTTP/3 |
 | [Security and hardening](docs/security.md) | Security boundaries, operational assumptions, and known gaps |
 | [Build and deployment](docs/release.md) | CI checks, packaging, Docker, systemd, and benchmark procedure |
