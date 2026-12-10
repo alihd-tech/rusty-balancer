@@ -169,29 +169,63 @@ cargo build --locked --release -p rusty-balancer
 
 ### CLI
 
+The `rusty-balancer` executable is both the standalone runtime and its local operator client. With no command, it starts the runtime as before.
+
 ```text
-rusty-balancer [OPTIONS] [COMMAND]
+rusty-balancer [OPTIONS] <COMMAND>
 
 Options:
-  -c, --config <PATH>   TOML configuration file
-  -h, --help            Print help
-  -V, --version         Print version
+  -c, --config <PATH>       TOML configuration file
+      --endpoint <URL>      Loopback management API URL override
+      --token-file <PATH>   Management token file override
+      --json                JSON output for structured management commands
 
 Commands:
-  serve                 Start the configured listeners
-  validate              Parse and validate configuration without starting listeners
+  serve
+  validate
+  status
+  doctor
+  routes list
+  upstreams list
+  upstreams health
+  metrics
+  config validate
+  config apply <FILE>
+  config reload
+  config rollback
+  certificates list
+  certificates reload
+  cache purge
 ```
 
-If no command is supplied, the process starts the service. The default configuration path is `configs/balancer.toml`.
-
-Use a different configuration with:
+Examples:
 
 ```bash
-rusty-balancer --config configs/traffic.example.toml validate
-rusty-balancer --config configs/traffic.example.toml serve
+# Runtime
+rusty-balancer --config configs/balancer.toml validate
+rusty-balancer --config configs/balancer.toml serve
+
+# Operator inspection
+rusty-balancer status
+rusty-balancer doctor
+rusty-balancer routes list
+rusty-balancer upstreams health
+rusty-balancer --json status
+rusty-balancer metrics
+
+# Configuration and operations
+rusty-balancer config validate
+rusty-balancer config apply ./balancer.toml
+rusty-balancer config reload
+rusty-balancer config rollback
+rusty-balancer certificates list
+rusty-balancer certificates reload
+rusty-balancer cache purge
 ```
 
-Configuration is strict: unknown fields, invalid listener combinations, invalid route targets, and resource-budget violations cause validation to fail before listeners are started.
+Operator commands use the optional, authenticated loopback management API. The endpoint and private token file default to the selected configuration's `[admin]` section. `--endpoint` and `--token-file` override those values. The CLI accepts only a literal loopback IP over HTTP; use SSH local port forwarding for remote administration. It never accepts bearer tokens as command-line arguments.
+
+See [Operator CLI](docs/operator-cli.md) for the complete command contract, security requirements, JSON output, optimistic configuration revisions, and remote SSH-tunnel workflow. See [Management API](docs/management.md) for the underlying HTTP API.
 
 ## Configure routing and upstreams
 
