@@ -28,6 +28,18 @@ jobs:
         run: test -f Cargo.lock || { echo "::error::Cargo.lock must be generated and committed"; exit 1; }
       - name: Formatting
         run: cargo fmt --all -- --check
+      - name: Diagnose lockfile drift
+        run: |
+          cp Cargo.lock /tmp/Cargo.lock.before
+          cargo metadata --offline --format-version 1 >/dev/null
+          if ! cmp -s /tmp/Cargo.lock.before Cargo.lock; then
+            echo "::group::Expected Cargo.lock changes"
+            diff -u /tmp/Cargo.lock.before Cargo.lock || true
+            echo "::endgroup::"
+          else
+            echo "No lockfile drift detected"
+          fi
+          cp /tmp/Cargo.lock.before Cargo.lock
       - name: Locked workspace compilation
         run: cargo check --locked --workspace
       - name: Verify workspace package metadata
