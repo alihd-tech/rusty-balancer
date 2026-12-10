@@ -71,7 +71,10 @@ fn is_converged(desired: &DesiredResource, observed: &ObservedResource) -> bool 
 pub fn fingerprint(value: &serde_json::Value) -> String {
     use sha2::{Digest, Sha256};
 
-    format!("{:x}", Sha256::digest(serde_json::to_vec(value).unwrap_or_default()))
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(value).unwrap_or_default())
+    )
 }
 
 #[cfg(test)]
