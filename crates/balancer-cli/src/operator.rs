@@ -198,7 +198,7 @@ impl ManagementClient {
                 .await
                 .context("connect to Rusty Balancer management API")?;
             let status = response.status();
-            let mut incoming = response.into_body();
+            let mut incoming: hyper::body::Incoming = response.into_body();
             let mut bytes = Vec::new();
             while let Some(frame) = incoming.frame().await {
                 let frame = frame.context("read management API response")?;
