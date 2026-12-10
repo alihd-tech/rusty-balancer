@@ -16,7 +16,7 @@ pub fn inspect_process(proc_root: &Path, pid: u32) -> Result<Vec<NamespaceSnapsh
         let kind = entry.file_name().to_string_lossy().into_owned();
         let target = fs::read_link(entry.path())?.to_string_lossy().into_owned();
         let inode = target
-            .trim_end_matches(')')
+            .trim_end_matches(']')
             .rsplit_once('[')
             .and_then(|(_, value)| value.parse().ok())
             .ok_or_else(|| {
