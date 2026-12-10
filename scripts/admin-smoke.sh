@@ -46,7 +46,16 @@ curl --noproxy '*' --max-time 5 -fsS http://127.0.0.1:18081/ | grep -q 'Rusty Ba
 # The public listener must not expose the admin endpoint.
 [[ "$(curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/v1/status)" == 404 ]]
 admin -f "$base/metrics" | grep -q 'rusty_balancer_requests_total'
+if target/debug/rusty-balancer --config "$tmp/config.toml" --endpoint http://192.0.2.10:19090 status >"$tmp/rejected-endpoint" 2>&1; then
+  echo 'operator CLI accepted a non-loopback management endpoint' >&2
+  exit 1
+fi
+grep -q 'loopback-only' "$tmp/rejected-endpoint"
 target/debug/rusty-balancer --config "$tmp/config.toml" config apply "$tmp/config.toml" | grep -q 'Configuration revision: 2'
+if target/debug/rusty-balancer --config "$tmp/config.toml" config reload --expected-revision 1 >"$tmp/stale-revision" 2>&1; then
+  echo 'operator CLI accepted a stale configuration revision' >&2
+  exit 1
+fi
 target/debug/rusty-balancer --config "$tmp/config.toml" config reload | grep -q 'Configuration revision: 3'
 [[ "$(admin -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"expected_revision":2}' "$base/v1/config/reload")" == 409 ]]
 target/debug/rusty-balancer --config "$tmp/config.toml" config rollback --expected-revision 3 | grep -q 'Configuration revision: 4'
