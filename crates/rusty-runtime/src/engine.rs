@@ -6,11 +6,7 @@ pub trait ResourceHandler: Send + Sync {
     fn observe<'a>(
         &'a self,
         desired: &'a DesiredResource,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a,
-        >,
-    >;
+    ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>;
 
     fn apply<'a>(
         &'a self,
@@ -89,11 +85,8 @@ mod tests {
         fn observe<'a>(
             &'a self,
             _: &'a DesiredResource,
-        ) -> Pin<
-            Box<
-                dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a,
-            >,
-        > {
+        ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>
+        {
             Box::pin(async { Ok(None) })
         }
 

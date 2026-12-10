@@ -9,9 +9,7 @@ pub struct CgroupV2Snapshot {
 
 pub fn inspect(proc_root: &Path) -> Result<CgroupV2Snapshot, io::Error> {
     let mounts = fs::read_to_string(proc_root.join("self/mountinfo"))?;
-    let mounted = mounts
-        .lines()
-        .any(|line| line.contains(" - cgroup2 "));
+    let mounted = mounts.lines().any(|line| line.contains(" - cgroup2 "));
     let membership = fs::read_to_string(proc_root.join("self/cgroup"))?;
     let process_path = membership.lines().find_map(|line| {
         let (hierarchy, path) = line.split_once("::")?;

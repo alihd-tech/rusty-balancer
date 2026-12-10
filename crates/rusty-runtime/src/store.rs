@@ -105,11 +105,8 @@ impl StateStore for FileStateStore {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos();
-            let temporary_path = parent.join(format!(
-                ".{file_name}.{}.{}.tmp",
-                std::process::id(),
-                nonce
-            ));
+            let temporary_path =
+                parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
 
             let result = async {
                 let bytes = serde_json::to_vec_pretty(snapshot)?;
@@ -149,10 +146,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!(
-            "rusty-state-store-{}-{nonce}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("rusty-state-store-{}-{nonce}", std::process::id()));
         let path = directory.join("state.json");
         let store = FileStateStore::new(&path).unwrap();
         let mut snapshot = RuntimeSnapshot {

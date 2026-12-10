@@ -47,8 +47,7 @@ impl OperationJournal {
     pub fn record(&mut self, operation: RuntimeOperation) {
         self.operations.push(operation);
         if self.operations.len() > 1024 {
-            self.operations
-                .drain(..self.operations.len() - 1024);
+            self.operations.drain(..self.operations.len() - 1024);
         }
     }
 }
