@@ -283,8 +283,8 @@ fn validate_endpoint(value: &str) -> Result<String> {
         "management endpoint must not contain user information"
     );
     ensure!(
-        uri.port_u16().is_some(),
-        "management endpoint must include an explicit port"
+        uri.port_u16().is_some_and(|port| port != 0),
+        "management endpoint must include a nonzero explicit port"
     );
     let host = uri
         .host()
@@ -307,6 +307,24 @@ fn validate_endpoint(value: &str) -> Result<String> {
         );
     }
     Ok(format!("http://{}", authority))
+}
+
+fn read_config(path: &Path) -> Result<String> {
+    let file = File::open(path)
+        .with_context(|| format!("open configuration {}", path.display()))?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "configuration must be a regular file"
+    );
+    let mut content = String::new();
+    file.take(balancer_config::MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_string(&mut content)
+        .context("read configuration file")?;
+    ensure!(
+        content.len() <= balancer_config::MAX_CONFIG_BYTES,
+        "configuration exceeds 1 MiB"
+    );
+    Ok(content)
 }
 
 fn read_token(path: &Path) -> Result<String> {
@@ -399,8 +417,7 @@ pub async fn execute(
                             expected_revision,
                         },
                 } => {
-                    let toml = std::fs::read_to_string(&file)
-                        .with_context(|| format!("read configuration {}", file.display()))?;
+                    let toml = read_config(&file)?;
                     balancer_config::Config::parse(&toml)
                         .with_context(|| format!("validate configuration {}", file.display()))?;
                     let revision = client.revision(expected_revision).await?;
