@@ -33,12 +33,31 @@ done
 grep -q '"live":true' "$tmp/live"
 [[ "$(curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' "$base/metrics")" == 401 ]]
 admin -f "$base/v1/status" | grep -q '"revision":1'
+# Exercise the native operator CLI against the same authenticated loopback API.
+target/debug/rusty-balancer --config "$tmp/config.toml" status | grep -q 'Configuration revision: 1'
+target/debug/rusty-balancer --config "$tmp/config.toml" --json status | grep -q '"revision": 1'
+target/debug/rusty-balancer --config "$tmp/config.toml" doctor | grep -q 'Runtime readiness: ready'
+target/debug/rusty-balancer --config "$tmp/config.toml" routes list | grep -q 'destination=static'
+target/debug/rusty-balancer --config "$tmp/config.toml" upstreams health | grep -q 'Upstream health'
+target/debug/rusty-balancer --config "$tmp/config.toml" certificates list | grep -q 'TLS: disabled'
+target/debug/rusty-balancer --config "$tmp/config.toml" metrics | grep -q 'rusty_balancer_requests_total'
+target/debug/rusty-balancer --config "$tmp/config.toml" config validate | grep -q 'configuration is valid'
 curl --noproxy '*' --max-time 5 -fsS http://127.0.0.1:18081/ | grep -q 'Rusty Balancer'
 # The public listener must not expose the admin endpoint.
 [[ "$(curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/v1/status)" == 404 ]]
 admin -f "$base/metrics" | grep -q 'rusty_balancer_requests_total'
-admin -f -H 'Content-Type: application/json' -d '{"expected_revision":1}' "$base/v1/config/reload" | grep -q '"revision":2'
-[[ "$(admin -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"expected_revision":1}' "$base/v1/config/reload")" == 409 ]]
-admin -f -H 'Content-Type: application/json' -d '{"expected_revision":2}' "$base/v1/config/rollback" | grep -q '"revision":3'
-admin -f -H 'Content-Type: application/json' -d '{"expected_revision":3}' "$base/v1/cache/purge" | grep -q '"removed":0'
-echo 'Management smoke checks passed'
+if target/debug/rusty-balancer --config "$tmp/config.toml" --endpoint http://192.0.2.10:19090 status >"$tmp/rejected-endpoint" 2>&1; then
+  echo 'operator CLI accepted a non-loopback management endpoint' >&2
+  exit 1
+fi
+grep -q 'loopback-only' "$tmp/rejected-endpoint"
+target/debug/rusty-balancer --config "$tmp/config.toml" config apply "$tmp/config.toml" | grep -q 'Configuration revision: 2'
+if target/debug/rusty-balancer --config "$tmp/config.toml" config reload --expected-revision 1 >"$tmp/stale-revision" 2>&1; then
+  echo 'operator CLI accepted a stale configuration revision' >&2
+  exit 1
+fi
+target/debug/rusty-balancer --config "$tmp/config.toml" config reload | grep -q 'Configuration revision: 3'
+[[ "$(admin -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"expected_revision":2}' "$base/v1/config/reload")" == 409 ]]
+target/debug/rusty-balancer --config "$tmp/config.toml" config rollback --expected-revision 3 | grep -q 'Configuration revision: 4'
+target/debug/rusty-balancer --config "$tmp/config.toml" cache purge --expected-revision 4 | grep -q 'Entries removed: 0'
+echo 'Management and operator CLI smoke checks passed'

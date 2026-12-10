@@ -45,3 +45,21 @@ Use a trusted local administrator only: the complete TOML API has authority to r
 Run the local end-to-end smoke test with `ADMIN_SMOKE=1 bash scripts/check.sh` (requires curl and OpenSSL). The authenticated management request budget is eight concurrent requests with a 15-second asynchronous deadline. Never include tokens in logs or public files.
 
 TCP/UDP listeners and HTTP/3 settings are restart-only. Manual certificate reload affects the TCP HTTPS listener only; restart to change the QUIC certificate. Readiness and metrics do not yet reflect Layer 4 listener health.
+
+## Native operator CLI
+
+The `rusty-balancer` binary includes a standalone operator client for the authenticated loopback management API. It supports status and readiness diagnostics, route and upstream inspection, Prometheus metrics, configuration apply/reload/rollback, manual certificate reload, and cache invalidation.
+
+The CLI is independent of Server OS and communicates only through the versioned HTTP management contract. It does not import runtime internals or introduce a second management listener. For the command-to-endpoint mapping, credential handling, loopback restrictions, SSH tunneling, and revision semantics, see [Operator CLI](operator-cli.md).
+
+Examples:
+
+```bash
+rusty-balancer status
+rusty-balancer doctor
+rusty-balancer upstreams health
+rusty-balancer --json routes list
+rusty-balancer config reload
+rusty-balancer cache purge --route 2
+```
+

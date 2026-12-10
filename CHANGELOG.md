@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Native operator CLI
+
+- Added standalone status, readiness diagnostics, route and upstream inspection, Prometheus metrics, configuration apply/reload/rollback, certificate inspection/reload, and cache purge commands.
+- Reused the versioned loopback management API; no public listener, Server OS dependency, or second control plane was added.
+- Enforced literal loopback endpoints, private token files, bounded HTTP requests/responses, and optimistic configuration revision checks.
+- Added operator CLI documentation and authenticated management end-to-end smoke coverage.
+
+
 Notable project changes are recorded here. Runtime capabilities and operational boundaries are documented in the [README](README.md), [configuration reference](docs/configuration.md), and [roadmap](docs/roadmap.md).
 
 ## 1.1.0 - 2026-12-10

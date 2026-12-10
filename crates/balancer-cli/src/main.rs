@@ -1,6 +1,8 @@
+mod operator;
+
 use anyhow::{Context, Result};
 use balancer_config::Config;
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tracing_subscriber::EnvFilter;
@@ -10,14 +12,17 @@ use tracing_subscriber::EnvFilter;
 struct Cli {
     #[arg(short, long, default_value = "configs/balancer.toml", global = true)]
     config: PathBuf,
+    /// Loopback management API URL. Use SSH port forwarding for remote hosts.
+    #[arg(long, global = true, value_name = "URL")]
+    endpoint: Option<String>,
+    /// Override the token file configured in [admin].
+    #[arg(long, global = true, value_name = "PATH")]
+    token_file: Option<PathBuf>,
+    /// Emit structured JSON for management commands.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    Serve,
-    Validate,
+    command: Option<operator::Command>,
 }
 
 #[tokio::main]
@@ -29,18 +34,50 @@ async fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     let config = Config::load(&cli.config)?;
-    if let Some(tls) = &config.tls {
-        balancer_tls::validate(tls)?;
+
+    match cli.command.unwrap_or(operator::Command::Serve) {
+        operator::Command::Serve => {
+            if let Some(tls) = &config.tls {
+                balancer_tls::validate(tls)?;
+            }
+            let token = config
+                .admin
+                .as_ref()
+                .map(|admin| balancer_api::Token::load(&admin.token_file))
+                .transpose()?;
+            serve(config, cli.config, token).await
+        }
+        operator::Command::Validate => {
+            if let Some(tls) = &config.tls {
+                balancer_tls::validate(tls)?;
+            }
+            config
+                .admin
+                .as_ref()
+                .map(|admin| balancer_api::Token::load(&admin.token_file))
+                .transpose()?;
+            println!("configuration is valid");
+            Ok(())
+        }
+        command => {
+            operator::execute(
+                command,
+                &config,
+                &cli.config,
+                cli.endpoint.as_deref(),
+                cli.token_file.as_deref(),
+                cli.json,
+            )
+            .await
+        }
     }
-    let token = config
-        .admin
-        .as_ref()
-        .map(|a| balancer_api::Token::load(&a.token_file))
-        .transpose()?;
-    if matches!(cli.command, Some(Command::Validate)) {
-        println!("configuration is valid");
-        return Ok(());
-    }
+}
+
+async fn serve(
+    config: Config,
+    config_path: PathBuf,
+    token: Option<balancer_api::Token>,
+) -> Result<()> {
     let address = config.listen;
     let public_connections = Arc::new(Semaphore::new(config.traffic.max_connections));
     let tls = config.tls.clone();
@@ -73,7 +110,7 @@ async fn main() -> Result<()> {
         })
         .transpose()?;
     let management_app =
-        token.map(|token| balancer_api::router(control, token, cli.config, manual.clone()));
+        token.map(|token| balancer_api::router(control, token, config_path, manual.clone()));
     let http_handle = axum_server::Handle::new();
     let https_handle = axum_server::Handle::new();
     let admin_handle = axum_server::Handle::new();

@@ -13,10 +13,10 @@ The current codebase includes the following functional areas:
 | Health and readiness | Active HTTP health checks, passive failure observation, endpoint eligibility, readiness tracking | Readiness reflects verified HTTP upstream reachability, not every external dependency |
 | TLS | Rustls TLS 1.2/1.3, SNI selection, ALPN, verified HTTPS upstreams, ACME TLS-ALPN-01 | No custom CA or mTLS upstream support; ACME requires public TCP 443 |
 | Traffic policy | CIDR allow/deny, trusted proxy resolution, request limits, rate limits, compression, security headers, conservative cache, HTTP/1.1 WebSockets | Cache is local; policy state is process-local |
-| Management | Loopback bearer-token API, revisioned configuration generations, apply/reload/rollback, cache purge, certificate reload | Configuration changes are not persisted by the API; listener-level changes require restart |
+| Management | Loopback bearer-token API, revisioned configuration generations, apply/reload/rollback, cache purge, certificate reload, and standalone operator CLI | Configuration changes are not persisted by the API; listener-level changes require restart |
 | Layer 4 | Bounded TCP forwarding, exact SNI TLS passthrough, outbound PROXY protocol v1, bounded UDP sessions | Literal socket targets; no active L4 health probes or UDP failover |
 | HTTP/3 | QUIC ingress through the shared HTTPS application router | Experimental; manual certificates; no ACME, Alt-Svc automation, or QUIC certificate hot reload |
-| Operations | Graceful shutdown, Prometheus-format HTTP metrics, Docker Compose and systemd examples, release-check and local packaging scripts | Local archives are not signed or published automatically |
+| Operations | Graceful shutdown, Prometheus-format HTTP metrics, native CLI diagnostics and management commands, Docker Compose and systemd examples, release-check and local packaging scripts | Local archives are not signed or published automatically |
 
 The GitHub Actions workflow currently checks formatting, locked compilation, strict Clippy, workspace tests, TLS/management/transport smoke tests, HTTP/3 end-to-end behavior, RustSec advisories, and generates an LCOV workspace coverage artifact. CI coverage does not replace deployment-specific load, fault-injection, and security testing.
 
@@ -97,12 +97,17 @@ Planned work:
 
 **Goal:** allow infrastructure platforms to manage Rusty Balancer without coupling the data plane to one orchestrator.
 
+Delivered foundation:
+
+- Versioned `/v1` loopback management API for status, readiness, configuration generations, routes, upstreams, metrics, certificates, and cache operations.
+- Native standalone operator CLI that consumes that API without importing runtime internals or depending on Server OS.
+- File-based configuration and direct runtime operation remain first-class modes.
+
 Planned work:
 
-- Define a versioned, stable control contract for configuration, status, readiness, and lifecycle operations.
-- Add an optional Server OS integration adapter.
-- Keep the standalone CLI and file-based configuration as first-class operating modes.
-- Specify authorization, compatibility, and upgrade behavior before exposing remote control operations.
+- Add an optional Server OS host-agent integration adapter.
+- Define cross-product authorization mapping and version-compatibility policy before adding orchestrator-specific lifecycle operations.
+- Add contract tests for supported CLI/API compatibility across future runtime releases.
 
 ## Scope and design principles
 
