@@ -7,7 +7,14 @@ pub struct ResourceId(pub String);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ResourceKind { Network, FirewallPolicy, Service, Process, ProxyRoute, RuntimeConfig }
+pub enum ResourceKind {
+    Network,
+    FirewallPolicy,
+    Service,
+    Process,
+    ProxyRoute,
+    RuntimeConfig,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DesiredResource {
@@ -36,10 +43,12 @@ pub struct RuntimeSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn resource_identity_is_orderable_and_serializable() {
         let id = ResourceId("service:web".into());
         let encoded = serde_json::to_string(&id).unwrap();
+
         assert_eq!(serde_json::from_str::<ResourceId>(&encoded).unwrap(), id);
     }
 }

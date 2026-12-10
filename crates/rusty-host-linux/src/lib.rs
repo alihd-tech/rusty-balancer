@@ -1,8 +1,11 @@
-//! Linux host inspection adapter. Mutating operations are intentionally not exposed
-//! until their netlink/nftables transaction and rollback contracts are implemented.
+//! Linux host inspection adapter.
+//!
+//! Mutating operations are intentionally not exposed until their netlink,
+//! nftables transaction, authorization, and rollback contracts are implemented.
+
 pub mod cgroups;
 pub mod kernel;
-pub mod network;
 pub mod namespaces;
+pub mod network;
 
 pub use kernel::{HostCapabilities, HostKernel, LinuxHost};
