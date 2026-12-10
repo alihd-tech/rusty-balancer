@@ -12,6 +12,8 @@ members = [
   "crates/balancer-observability",
   "crates/balancer-transport",
   "crates/balancer-http3",
+  "crates/rusty-runtime",
+  "crates/rusty-host-linux",
 ]
 default-members = ["crates/balancer-cli"]
 
@@ -68,6 +70,8 @@ balancer-config = { path = "crates/balancer-config" }
 balancer-lb = { path = "crates/balancer-lb" }
 balancer-proxy = { path = "crates/balancer-proxy" }
 balancer-http = { path = "crates/balancer-http" }
+rusty-runtime = { path = "crates/rusty-runtime" }
+rusty-host-linux = { path = "crates/rusty-host-linux" }
 
 [profile.release]
 lto = "thin"

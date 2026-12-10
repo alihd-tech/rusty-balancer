@@ -43,7 +43,7 @@ jobs:
               package for package in metadata["packages"]
               if "/crates/" in package["manifest_path"]
           ]
-          assert len(packages) == 11, f"expected 11 workspace crates, found {len(packages)}"
+          assert len(packages) == 13, f"expected 13 workspace crates, found {len(packages)}"
           root = next(package for package in packages if package["name"] == "rusty-balancer")
           expected_license = "MIT OR Apache-2.0"
           license_mismatches = [

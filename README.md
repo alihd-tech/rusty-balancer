@@ -9,7 +9,7 @@
 
 Rusty Balancer is a standalone networking service that receives application traffic, selects a route, and forwards or serves it through a bounded asynchronous runtime. It combines an HTTP reverse proxy, configurable upstream load balancer, static file server, optional TLS termination, a local management API, and independent TCP/UDP forwarding services.
 
-The project is organized as an 11-crate Rust workspace. Its data plane can run independently; a control plane is optional and enabled only when explicitly configured.
+The project is organized as a 13-crate Rust workspace. Its networking data plane remains independently usable, while `rusty-runtime` and `rusty-host-linux` establish host-independent desired-state primitives and a Linux host inspection adapter. Its data plane can run independently; a control plane is optional and enabled only when explicitly configured.
 
 ## Capabilities
 
