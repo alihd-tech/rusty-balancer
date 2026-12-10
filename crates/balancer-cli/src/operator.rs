@@ -153,7 +153,9 @@ impl ManagementClient {
         let token_path = token_file_override
             .map(Path::to_path_buf)
             .or_else(|| admin.map(|value| value.token_file.clone()))
-            .context("no management token file; configure [admin].token_file or pass --token-file")?;
+            .context(
+                "no management token file; configure [admin].token_file or pass --token-file",
+            )?;
         let token = read_token(&token_path)?;
 
         let mut connector = HttpConnector::new();
@@ -229,12 +231,7 @@ impl ManagementClient {
         Ok((status, value))
     }
 
-    async fn json(
-        &self,
-        method: Method,
-        path: &str,
-        payload: Option<Value>,
-    ) -> Result<Value> {
+    async fn json(&self, method: Method, path: &str, payload: Option<Value>) -> Result<Value> {
         let (status, value) = self.json_with_status(method, path, payload).await?;
         if !status.is_success() {
             let message = value
@@ -289,6 +286,10 @@ fn validate_endpoint(value: &str) -> Result<String> {
     let host = uri
         .host()
         .context("management endpoint must use a literal loopback IP address")?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
     let ip: IpAddr = host
         .parse()
         .context("management endpoint must use a literal loopback IP address, not a DNS name")?;
@@ -310,8 +311,8 @@ fn validate_endpoint(value: &str) -> Result<String> {
 }
 
 fn read_config(path: &Path) -> Result<String> {
-    let file = File::open(path)
-        .with_context(|| format!("open configuration {}", path.display()))?;
+    let file =
+        File::open(path).with_context(|| format!("open configuration {}", path.display()))?;
     ensure!(
         file.metadata()?.is_file(),
         "configuration must be a regular file"
@@ -527,8 +528,14 @@ async fn doctor(client: &ManagementClient, json_output: bool) -> Result<()> {
             }))?
         );
     } else {
-        println!("Management API: {}", if live_ok { "live" } else { "unavailable" });
-        println!("Runtime readiness: {}", if ready_ok { "ready" } else { "not ready" });
+        println!(
+            "Management API: {}",
+            if live_ok { "live" } else { "unavailable" }
+        );
+        println!(
+            "Runtime readiness: {}",
+            if ready_ok { "ready" } else { "not ready" }
+        );
         if let Some(revision) = snapshot.get("revision") {
             println!("Configuration revision: {revision}");
         }
@@ -537,7 +544,10 @@ async fn doctor(client: &ManagementClient, json_output: bool) -> Result<()> {
         }
     }
     ensure!(live_ok, "management API liveness check failed");
-    ensure!(ready_ok, "runtime is live but not ready; inspect upstream health and routes");
+    ensure!(
+        ready_ok,
+        "runtime is live but not ready; inspect upstream health and routes"
+    );
     Ok(())
 }
 
@@ -577,7 +587,11 @@ fn print_routes(value: &Value, json_output: bool) -> Result<()> {
             route["host"].as_str().unwrap_or("*"),
             route["path_prefix"].as_str().unwrap_or("/"),
             destination,
-            if route["cache"].is_null() { "off" } else { "on" }
+            if route["cache"].is_null() {
+                "off"
+            } else {
+                "on"
+            }
         );
     }
     Ok(())
@@ -589,7 +603,11 @@ fn print_upstreams(value: &Value, json_output: bool, health_only: bool) -> Resul
     }
     println!(
         "{} (revision {})",
-        if health_only { "Upstream health" } else { "Upstream pools" },
+        if health_only {
+            "Upstream health"
+        } else {
+            "Upstream pools"
+        },
         value["revision"]
     );
     for pool in value["pools"].as_array().into_iter().flatten() {
@@ -627,7 +645,10 @@ fn print_certificates(value: &Value, json_output: bool) -> Result<()> {
         println!("TLS: disabled");
         return Ok(());
     }
-    println!("Mode: {}", value["tls"]["mode"].as_str().unwrap_or("unknown"));
+    println!(
+        "Mode: {}",
+        value["tls"]["mode"].as_str().unwrap_or("unknown")
+    );
     println!(
         "Manual reload available: {}",
         value["tls"]["manual_reload_available"]
@@ -697,7 +718,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn token_reader_requires_private_regular_file() {
-        use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::{AtomicU64, Ordering}};
+        use std::{
+            fs,
+            os::unix::fs::PermissionsExt,
+            sync::atomic::{AtomicU64, Ordering},
+        };
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "rusty-balancer-token-test-{}-{}",
@@ -706,7 +731,10 @@ mod tests {
         ));
         fs::write(&path, "0123456789abcdef0123456789abcdef\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(read_token(&path).unwrap(), "0123456789abcdef0123456789abcdef");
+        assert_eq!(
+            read_token(&path).unwrap(),
+            "0123456789abcdef0123456789abcdef"
+        );
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read_token(&path).is_err());
         fs::remove_file(path).unwrap();
