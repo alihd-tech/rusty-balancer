@@ -22,6 +22,20 @@ The host adapter implements the runtime contract. The runtime does not depend on
 
 The HostInspector trait and HostIdentity model are defined by rusty-runtime. LinuxHost implements that interface. Linux-only capability and inventory details remain owned by rusty-host-linux. There is no dependency from the runtime back to the Linux adapter.
 
+## Capability evidence and execution admission
+
+P0.6 separates three concepts:
+
+1. **Declared requirements:** a handler and its execution plan name the host capabilities they need.
+2. **Detected evidence:** the platform adapter reports each capability as `available`, `unavailable`, `unknown`, or `degraded`, with a source and observation time.
+3. **Admission:** the runtime permits an action only when every required capability is positively `available` and the handler supports the detected platform. Unknown, unavailable, and degraded evidence fail closed.
+
+The Linux adapter performs read-only inspection of procfs and sysfs. It reports cgroup v2 mount state, current network namespace visibility, interface enumeration, nftables module evidence, and the process effective `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` bits. It does not create namespaces, change links, load modules, or issue privileged probes. The namespace-creation capability is deliberately `unknown` until a safe and authoritative non-mutating evidence source exists.
+
+An effective Linux capability bit is scoped to the current process and its user namespace. It is not proof that an operation against a particular host or network namespace will succeed. Concrete handlers must still validate target ownership, namespace context, and operation-specific permissions immediately before acting.
+
+The runtime refreshes host evidence before each reconciliation. A failed refresh yields unknown evidence, so the capability gate denies operations that depend on it. Handler availability is separately reported as `available`, `unsupported`, `unavailable`, or `degraded`; this inventory does not grant authorization. The default CLI remains read-only and registers no mutating handlers.
+
 ## Bootstrap and startup ordering
 
 The CLI completes host-runtime bootstrap before binding network listeners:
