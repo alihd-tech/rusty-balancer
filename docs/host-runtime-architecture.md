@@ -66,7 +66,7 @@ The two readiness domains are intentionally independent. A reverse proxy can be 
 
 ## Resource-handler and privilege boundary
 
-The standalone CLI constructs an empty ResourceHandlerRegistry and uses ReadOnlyAuthorizer. The authorizer permits observation and denies Apply and Rollback. No concrete host-mutating handler is registered.
+The standalone CLI constructs an empty ResourceHandlerRegistry and uses ReadOnlyAuthorizer. The authorizer permits observation and denies Apply and Rollback. No concrete host-mutating handler is registered. Legacy snapshots remain readable, but older untyped resource payloads are not silently reinterpreted. If a stored desired specification fails the typed schema, recovery reports the resource as failed and retains the original snapshot; an explicit schema migration is required before that resource can be reconciled.
 
 Each resource kind has a strict schema-v1 specification with unknown-field rejection:
 
