@@ -336,7 +336,10 @@ mod tests {
         );
         let engine = ReconcileEngine::new(handler, store.clone());
 
-        let report = engine.reconcile(std::slice::from_ref(&desired)).await.unwrap();
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired))
+            .await
+            .unwrap();
 
         assert_eq!(report.failed.len(), 1);
         assert_eq!(report.failed[0].1, "apply failed");
@@ -379,7 +382,10 @@ mod tests {
         let apply_count = Arc::clone(&handler.apply_count);
         let engine = ReconcileEngine::new(handler, store.clone());
 
-        let report = engine.reconcile(std::slice::from_ref(&desired)).await.unwrap();
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired))
+            .await
+            .unwrap();
 
         assert_eq!(report.failed.len(), 1);
         assert_eq!(report.failed[0].1, "observe failed: observe failed");
