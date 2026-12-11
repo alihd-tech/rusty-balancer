@@ -41,6 +41,24 @@ struct RollbackRequest<'a> {
     cause: String,
 }
 
+#[derive(Clone, Copy)]
+struct AuthorizationScope<'a> {
+    target: Option<&'a TargetIdentity>,
+    host_context: Option<&'a HostExecutionContext>,
+}
+
+impl<'a> AuthorizationScope<'a> {
+    fn new(
+        target: Option<&'a TargetIdentity>,
+        host_context: Option<&'a HostExecutionContext>,
+    ) -> Self {
+        Self {
+            target,
+            host_context,
+        }
+    }
+}
+
 impl<S: StateStore> ReconcileEngine<S> {
     pub fn new<A>(handlers: ResourceHandlerRegistry, authorizer: A, store: S) -> Self
     where
@@ -265,8 +283,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 &capabilities.required_host_capabilities,
                 &capabilities.supported_platforms,
-                observe_target.as_ref(),
-                observe_host_context.as_ref(),
+                AuthorizationScope::new(
+                    observe_target.as_ref(),
+                    observe_host_context.as_ref(),
+                ),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -564,8 +584,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Apply,
                 &required_capabilities,
                 &capabilities.supported_platforms,
-                Some(&plan.target),
-                Some(&operation_host_context),
+                AuthorizationScope::new(
+                    Some(&plan.target),
+                    Some(&operation_host_context),
+                ),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -614,14 +636,18 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 observe_grant,
                 OperationAction::Observe,
-                observe_target.as_ref(),
-                observe_host_context.as_ref(),
+                AuthorizationScope::new(
+                    observe_target.as_ref(),
+                    observe_host_context.as_ref(),
+                ),
             ));
             operation.authorizations.push(authorization_record(
                 apply_grant,
                 OperationAction::Apply,
-                Some(&plan.target),
-                Some(&operation_host_context),
+                AuthorizationScope::new(
+                    Some(&plan.target),
+                    Some(&operation_host_context),
+                ),
             ));
             operation.phase = OperationPhase::Applying;
             snapshot.operations.record(operation.clone());
@@ -714,8 +740,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 &required_capabilities,
                 &capabilities.supported_platforms,
-                Some(&plan.target),
-                Some(&operation_host_context),
+                AuthorizationScope::new(
+                    Some(&plan.target),
+                    Some(&operation_host_context),
+                ),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -744,8 +772,10 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 verify_grant,
                 OperationAction::Observe,
-                Some(&plan.target),
-                Some(&operation_host_context),
+                AuthorizationScope::new(
+                    Some(&plan.target),
+                    Some(&operation_host_context),
+                ),
             ));
             if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context) {
                 let cause =
@@ -877,8 +907,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         action: OperationAction,
         required_host_capabilities: &[String],
         supported_platforms: &[String],
-        target: Option<&TargetIdentity>,
-        host_context: Option<&HostExecutionContext>,
+        scope: AuthorizationScope<'_>,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         self.authorizer.authorize(&AuthorizationRequest {
             principal: principal.clone(),
@@ -888,8 +917,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             revision: resource.revision,
             required_host_capabilities: required_host_capabilities.to_vec(),
             supported_platforms: supported_platforms.to_vec(),
-            host_context: host_context.cloned(),
-            target: target.cloned(),
+            host_context: scope.host_context.cloned(),
+            target: scope.target.cloned(),
         })
     }
 
@@ -951,8 +980,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             OperationAction::Rollback,
             &required_host_capabilities,
             &capabilities.supported_platforms,
-            Some(&target),
-            Some(&operation_host_context),
+            AuthorizationScope::new(Some(&target), Some(&operation_host_context)),
         ) {
             Ok(grant) => grant,
             Err(error) => {
@@ -973,8 +1001,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         operation.authorizations.push(authorization_record(
             rollback_grant,
             OperationAction::Rollback,
-            Some(&target),
-            Some(&operation_host_context),
+            AuthorizationScope::new(Some(&target), Some(&operation_host_context)),
         ));
         snapshot.operations.record(operation.clone());
         self.persist_if_changed(snapshot, persisted).await?;
@@ -1034,8 +1061,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             OperationAction::Observe,
             &required_host_capabilities,
             &capabilities.supported_platforms,
-            Some(&target),
-            Some(&operation_host_context),
+            AuthorizationScope::new(Some(&target), Some(&operation_host_context)),
         ) {
             Ok(grant) => grant,
             Err(error) => {
@@ -1053,8 +1079,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         operation.authorizations.push(authorization_record(
             verify_grant,
             OperationAction::Observe,
-            Some(&target),
-            Some(&operation_host_context),
+            AuthorizationScope::new(Some(&target), Some(&operation_host_context)),
         ));
         if let Err(detail) = self.revalidate_target(&target, &operation_host_context) {
             let detail = format!(
