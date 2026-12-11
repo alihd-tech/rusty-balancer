@@ -463,7 +463,10 @@ mod tests {
         collections::BTreeMap,
         future::Future,
         pin::Pin,
-        sync::{Arc, Mutex},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        },
     };
 
     struct TestInspector;
@@ -474,6 +477,37 @@ mod tests {
                 platform: "test".into(),
                 kernel_release: "test-kernel".into(),
             })
+        }
+    }
+
+    struct MutableCapabilityInspector {
+        systemd_available: Arc<AtomicBool>,
+    }
+
+    impl HostInspector for MutableCapabilityInspector {
+        fn inspect(&self) -> Result<HostIdentity, std::io::Error> {
+            Ok(HostIdentity {
+                platform: "linux".into(),
+                kernel_release: "test-kernel".into(),
+            })
+        }
+
+        fn inspect_capabilities(&self, identity: &HostIdentity) -> HostCapabilitySnapshot {
+            let available = self.systemd_available.load(Ordering::Relaxed);
+            let mut snapshot = HostCapabilitySnapshot::unknown(identity);
+            snapshot.capabilities.insert(
+                "host.linux.service_manager.systemd".into(),
+                crate::host::HostCapabilityEvidence {
+                    state: if available {
+                        CapabilityState::Available
+                    } else {
+                        CapabilityState::Unavailable
+                    },
+                    source: "test inspector".into(),
+                    detail: Some("mutable systemd evidence".into()),
+                },
+            );
+            snapshot
         }
     }
 
@@ -492,7 +526,7 @@ mod tests {
                 can_apply: true,
                 can_rollback: true,
                 supported_platforms: vec!["linux".into()],
-                required_host_capabilities: vec!["service.manager.read".into()],
+                required_host_capabilities: vec!["host.linux.service_manager.systemd".into()],
             }
         }
 
@@ -623,8 +657,11 @@ mod tests {
             HandlerAvailabilityState::Available
         );
 
-        snapshot.capabilities.get_mut("host.linux.service_manager.systemd").unwrap().state =
-            CapabilityState::Degraded;
+        snapshot
+            .capabilities
+            .get_mut("host.linux.service_manager.systemd")
+            .unwrap()
+            .state = CapabilityState::Degraded;
         status.set_host_capabilities(snapshot.clone());
         assert_eq!(
             status.snapshot().handler_availability[0].state,
@@ -667,6 +704,37 @@ mod tests {
         assert_eq!(runtime.status().snapshot().phase, RuntimePhase::Stopping);
         runtime.complete_shutdown();
         assert_eq!(runtime.status().snapshot().phase, RuntimePhase::Stopped);
+    }
+
+    #[tokio::test]
+    async fn refreshes_host_evidence_and_updates_handler_readiness() {
+        let systemd_available = Arc::new(AtomicBool::new(true));
+        let runtime = RuntimeLifecycle::bootstrap(
+            MutableCapabilityInspector {
+                systemd_available: Arc::clone(&systemd_available),
+            },
+            service_registry(false),
+            ReadOnlyAuthorizer,
+            MemoryStore::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(runtime.status().snapshot().phase, RuntimePhase::Ready);
+        assert_eq!(
+            runtime.status().snapshot().handler_availability[0].state,
+            HandlerAvailabilityState::Available
+        );
+
+        systemd_available.store(false, Ordering::Relaxed);
+        runtime.refresh_host_capabilities().await;
+
+        let status = runtime.status().snapshot();
+        assert_eq!(status.phase, RuntimePhase::Degraded);
+        assert_eq!(
+            status.handler_availability[0].state,
+            HandlerAvailabilityState::Unavailable
+        );
     }
 
     #[tokio::test]
