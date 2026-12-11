@@ -471,10 +471,7 @@ fn valid_upstream(value: &str) -> bool {
     if !matches!(scheme, "http" | "https") || remainder.is_empty() {
         return false;
     }
-    let authority = remainder
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
     !authority.is_empty()
         && !authority.contains('@')
         && !authority.bytes().any(|byte| byte.is_ascii_whitespace())
