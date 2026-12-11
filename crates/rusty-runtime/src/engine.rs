@@ -510,6 +510,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 resource,
                 OperationAction::Observe,
                 &required_capabilities,
+                &capabilities.supported_platforms,
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -711,6 +712,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             resource,
             OperationAction::Observe,
             &required_host_capabilities,
+            &capabilities.supported_platforms,
         ) {
             Ok(grant) => grant,
             Err(error) => {
