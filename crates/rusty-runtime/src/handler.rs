@@ -123,6 +123,8 @@ pub struct AuthorizationRequest {
     pub kind: ResourceKind,
     pub revision: u64,
     pub required_host_capabilities: Vec<String>,
+    #[serde(default)]
+    pub supported_platforms: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -180,13 +182,24 @@ impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A
         &self,
         request: &AuthorizationRequest,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
-        for check in self.gate.assess(&request.required_host_capabilities) {
+        let snapshot = self.gate.snapshot();
+        if !request.supported_platforms.is_empty()
+            && !request.supported_platforms.iter().any(|platform| platform == &snapshot.platform)
+        {
+            return Err(AuthorizationError::new(format!(
+                "handler does not support host platform {}",
+                snapshot.platform
+            )));
+        }
+        for check in snapshot.assess(&request.required_host_capabilities) {
             if check.state != CapabilityState::Available {
                 return Err(AuthorizationError::new(format!(
                     "host capability {} is {:?}: {}",
                     check.id,
                     check.state,
-                    check.detail.unwrap_or_else(|| "no supporting evidence".into())
+                    check
+                        .detail
+                        .unwrap_or_else(|| "no supporting evidence".into())
                 )));
             }
         }
@@ -443,9 +456,9 @@ impl ResourceHandlerRegistry {
             || platforms.iter().any(|value| {
                 value.is_empty()
                     || value.len() > 32
-                    || !value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+                    || !value.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    })
             })
         {
             return Err(RegistryError::CapabilityMismatch(
@@ -582,6 +595,7 @@ mod tests {
             kind: ResourceKind::Network,
             revision: 1,
             required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
+            supported_platforms: vec!["linux".into()],
         }
     }
 
