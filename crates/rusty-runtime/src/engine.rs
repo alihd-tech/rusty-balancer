@@ -14,7 +14,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashSet},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub struct ReconcileEngine<S> {
@@ -254,6 +253,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             if let Some(mut operation) = pending {
                 if operation.phase == OperationPhase::RollingBack {
                     let before = operation.before.clone();
+                    let before_for_rollback = operation.before.clone();
+
                     self.rollback_operation(
                         handler,
                         resource,
@@ -414,7 +415,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                     &capabilities,
                     &principal,
                     &mut operation,
-                    operation.before.clone(),
+                    before_for_rollback,
                     required_capabilities,
                     detail,
                     &mut report,
@@ -444,13 +445,15 @@ impl<S: StateStore> ReconcileEngine<S> {
                 Ok(grant) => grant,
                 Err(error) => {
                     let detail = format!("post-apply verification authorization denied: {error}");
+                    let before_for_rollback = operation.before.clone();
+
                     self.rollback_operation(
                         handler,
                         resource,
                         &capabilities,
                         &principal,
                         &mut operation,
-                        operation.before.clone(),
+                        before_for_rollback,
                         required_capabilities,
                         detail,
                         &mut report,
@@ -488,13 +491,15 @@ impl<S: StateStore> ReconcileEngine<S> {
                         ),
                         None => "post-apply verification failed: resource is still absent".into(),
                     };
+                    let before_for_rollback = operation.before.clone();
+
                     self.rollback_operation(
                         handler,
                         resource,
                         &capabilities,
                         &principal,
                         &mut operation,
-                        operation.before.clone(),
+                        before_for_rollback,
                         required_capabilities,
                         detail,
                         &mut report,
@@ -505,13 +510,15 @@ impl<S: StateStore> ReconcileEngine<S> {
                 }
                 Err(error) => {
                     let detail = format!("post-apply observation failed: {error}");
+                    let before_for_rollback = operation.before.clone();
+
                     self.rollback_operation(
                         handler,
                         resource,
                         &capabilities,
                         &principal,
                         &mut operation,
-                        operation.before.clone(),
+                        before_for_rollback,
                         required_capabilities,
                         detail,
                         &mut report,

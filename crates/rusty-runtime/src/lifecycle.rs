@@ -274,13 +274,12 @@ mod tests {
     use super::*;
     use crate::{
         handler::{
-            AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionPlan,
-            HandlerError, HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerCapabilities,
-            TypedResourceHandler,
+            ExecutionPlan, HandlerError, HandlerFuture, ReadOnlyAuthorizer,
+            ResourceHandlerCapabilities, TypedResourceHandler,
         },
         model::{
             ObservedResource, ResourceId, ResourceKind, RuntimeSnapshot, ServiceSpec,
-            ServiceState, TypedDesiredResource,
+            TypedDesiredResource,
         },
     };
     use std::{

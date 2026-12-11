@@ -225,7 +225,7 @@ impl ResourceSpecType for FirewallPolicySpec {
             return Err("firewall table and chain must be 1..=32 ASCII identifier characters".into());
         }
         for (index, rule) in self.rules.iter().enumerate() {
-            for network in [rule.source, rule.destination].into_iter().flatten() {
+            for network in rule.source.iter().chain(rule.destination.iter()) {
                 let matches_family = match self.family {
                     AddressFamily::Ipv4 => network.addr().is_ipv4(),
                     AddressFamily::Ipv6 => network.addr().is_ipv6(),
