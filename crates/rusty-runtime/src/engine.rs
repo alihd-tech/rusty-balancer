@@ -188,13 +188,63 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
 
+            if recovering && pending.as_ref().is_some_and(|operation| operation.plan.is_none()) {
+                let mut operation = pending.clone().expect("pending operation was checked");
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(
+                    "interrupted operation has no persisted target-scoped execution plan; explicit reconciliation is required"
+                        .into(),
+                );
+                snapshot.operations.record(operation);
+                report.failed.push((
+                    resource.id.clone(),
+                    "interrupted operation has no persisted target-scoped execution plan; explicit reconciliation is required"
+                        .into(),
+                ));
+                continue;
+            }
+
+            let pending_target = pending
+                .as_ref()
+                .and_then(|operation| operation.plan.as_ref())
+                .map(|plan| (plan.target.clone(), plan.host_context.clone()));
+            if pending_target.as_ref().is_some_and(|(target, context)| {
+                target.is_none() || context.is_none()
+            }) {
+                let mut operation = pending.clone().expect("pending operation was checked");
+                let detail = "persisted operation is missing target identity or host context; explicit reconciliation is required".to_owned();
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(detail.clone());
+                snapshot.operations.record(operation);
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+
+            let (observe_target, observe_host_context) = match pending_target {
+                Some((Some(target), Some(context))) => (Some(target), Some(context)),
+                _ => (None, host_context.clone()),
+            };
+            if let (Some(target), Some(expected_host)) =
+                (observe_target.as_ref(), observe_host_context.as_ref())
+            {
+                if let Err(detail) = self.revalidate_target(target, expected_host) {
+                    let detail = format!("persisted target revalidation denied before observation: {detail}");
+                    let mut operation = pending.clone().expect("target belongs to a pending operation");
+                    operation.phase = OperationPhase::Failed;
+                    operation.detail = Some(detail.clone());
+                    snapshot.operations.record(operation);
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
+                }
+            }
+
             let observe_context = operation_context(
                 &operation_id,
                 resource,
                 &principal,
                 OperationAction::Observe,
-                None,
-                host_context.clone(),
+                observe_target.clone(),
+                observe_host_context.clone(),
             );
             let observe_grant = match self.authorize(
                 &principal,
@@ -202,8 +252,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 &capabilities.required_host_capabilities,
                 &capabilities.supported_platforms,
-                None,
-                host_context.as_ref(),
+                observe_target.as_ref(),
+                observe_host_context.as_ref(),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -324,32 +374,12 @@ impl<S: StateStore> ReconcileEngine<S> {
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
-                        None,
-                        host_context.as_ref(),
+                        observe_target.as_ref(),
+                        observe_host_context.as_ref(),
                     ));
                     snapshot.operations.record(operation);
                 }
                 report.unchanged += 1;
-                continue;
-            }
-
-            if recovering
-                && pending
-                    .as_ref()
-                    .is_some_and(|operation| operation.plan.is_none())
-            {
-                let mut operation = pending.clone().expect("pending operation was checked");
-                operation.phase = OperationPhase::Failed;
-                operation.detail = Some(
-                    "interrupted operation has no persisted execution plan; explicit reconciliation is required"
-                        .into(),
-                );
-                snapshot.operations.record(operation);
-                report.failed.push((
-                    resource.id.clone(),
-                    "interrupted operation has no persisted execution plan; explicit reconciliation is required"
-                        .into(),
-                ));
                 continue;
             }
 
@@ -376,8 +406,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 operation.authorizations.push(authorization_record(
                     observe_grant,
                     OperationAction::Observe,
-                    None,
-                    host_context.as_ref(),
+                    observe_target.as_ref(),
+                    observe_host_context.as_ref(),
                 ));
                 snapshot.operations.record(operation);
                 report.failed.push((resource.id.clone(), detail));
@@ -426,8 +456,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
-                        None,
-                        host_context.as_ref(),
+                        observe_target.as_ref(),
+                        observe_host_context.as_ref(),
                     ));
                     snapshot.operations.record(operation);
                     report.failed.push((resource.id.clone(), detail));
@@ -513,8 +543,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
-                        None,
-                        host_context.as_ref(),
+                        observe_target.as_ref(),
+                        observe_host_context.as_ref(),
                     ));
                     snapshot.operations.record(operation);
                     report.failed.push((resource.id.clone(), detail));
