@@ -319,12 +319,12 @@ impl<S: StateStore> RuntimeLifecycle<S> {
                         .handler_availability
                         .iter()
                         .any(|handler| {
-                        matches!(
-                            handler.state,
-                            HandlerAvailabilityState::Unavailable
-                                | HandlerAvailabilityState::Degraded
-                        )
-                    });
+                            matches!(
+                                handler.state,
+                                HandlerAvailabilityState::Unavailable
+                                    | HandlerAvailabilityState::Degraded
+                            )
+                        });
                 status.set_phase(if report.failed.is_empty() && !handlers_unavailable {
                     RuntimePhase::Ready
                 } else {
@@ -395,12 +395,12 @@ impl<S: StateStore> RuntimeLifecycle<S> {
                         .handler_availability
                         .iter()
                         .any(|handler| {
-                        matches!(
-                            handler.state,
-                            HandlerAvailabilityState::Unavailable
-                                | HandlerAvailabilityState::Degraded
-                        )
-                    });
+                            matches!(
+                                handler.state,
+                                HandlerAvailabilityState::Unavailable
+                                    | HandlerAvailabilityState::Degraded
+                            )
+                        });
                 self.status
                     .set_phase(if report.failed.is_empty() && !handlers_unavailable {
                         RuntimePhase::Ready
