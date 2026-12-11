@@ -32,11 +32,16 @@ pub struct ReconcileReport {
 pub struct ReconcileEngine<H, S> {
     handler: H,
     store: S,
+    reconcile_lock: tokio::sync::Mutex<()>,
 }
 
 impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
     pub fn new(handler: H, store: S) -> Self {
-        Self { handler, store }
+        Self {
+            handler,
+            store,
+            reconcile_lock: tokio::sync::Mutex::new(()),
+        }
     }
 
     /// Reconcile an upsert batch and persist its resulting state.
@@ -47,6 +52,7 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
         &self,
         desired: &[DesiredResource],
     ) -> Result<ReconcileReport, StoreError> {
+        let _guard = self.reconcile_lock.lock().await;
         let mut snapshot = self.store.load().await?;
         let original = snapshot.clone();
         let mut report = ReconcileReport::default();
@@ -208,6 +214,7 @@ mod tests {
         observed: Arc<Mutex<BTreeMap<ResourceId, ObservedResource>>>,
         apply_count: Arc<AtomicUsize>,
         fail_apply: bool,
+        apply_delay: bool,
     }
 
     impl ResourceHandler for FakeHandler {
@@ -227,11 +234,15 @@ mod tests {
             let observed_store = Arc::clone(&self.observed);
             let apply_count = Arc::clone(&self.apply_count);
             let fail_apply = self.fail_apply;
+            let apply_delay = self.apply_delay;
 
             Box::pin(async move {
                 apply_count.fetch_add(1, Ordering::Relaxed);
                 if fail_apply {
                     return Err("apply failed".into());
+                }
+                if apply_delay {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
 
                 let observed = ObservedResource {
@@ -320,6 +331,31 @@ mod tests {
             snapshot.operations.operations[0].detail.as_deref(),
             Some("apply failed")
         );
+    }
+
+    #[tokio::test]
+    async fn serializes_concurrent_batches_for_one_engine() {
+        let store = MemoryStore::default();
+        let handler = FakeHandler {
+            apply_delay: true,
+            ..FakeHandler::default()
+        };
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = Arc::new(ReconcileEngine::new(handler, store.clone()));
+        let desired = desired_resource();
+
+        let (first, second) = tokio::join!(
+            engine.reconcile(std::slice::from_ref(&desired)),
+            engine.reconcile(std::slice::from_ref(&desired)),
+        );
+        let first = first.unwrap();
+        let second = second.unwrap();
+
+        assert_eq!(first.applied + second.applied, 1);
+        assert_eq!(first.unchanged + second.unchanged, 1);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
+        assert_eq!(store.snapshot().generation, 1);
+        assert_eq!(store.snapshot().operations.operations.len(), 1);
     }
 
     #[tokio::test]

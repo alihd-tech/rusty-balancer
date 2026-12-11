@@ -15,10 +15,10 @@ No crate may depend on Server OS, its database, or internal APIs.
 
 The host adapter depends on the runtime contract. The runtime does not depend on Linux-specific code.
 
-- rusty-host-linux → rusty-runtime
-- rusty-runtime → host-independent models, reconciliation, and state persistence
-- rusty-host-linux → Linux procfs and sysfs inspection
-- rusty-balancer CLI → balancer-* networking application
+- rusty-host-linux depends on rusty-runtime to implement the host inspection contract.
+- rusty-runtime owns host-independent models, reconciliation, and state persistence.
+- rusty-host-linux owns Linux procfs and sysfs inspection.
+- rusty-balancer CLI composes the balancer-* networking application.
 
 The HostInspector trait and HostIdentity model are defined by rusty-runtime. LinuxHost implements that interface. Linux-only capability details remain owned by rusty-host-linux. There is no dependency from the runtime back to the Linux adapter.
 
@@ -37,9 +37,9 @@ The snapshot generation increments only when the persisted snapshot changes. Old
 
 A submitted batch is **upsert-only**. Resources omitted from a batch are retained; omission does not request deletion. The handler contract currently supports observation and application only. Deletion is intentionally deferred until resource-removal semantics are defined.
 
-The operation journal stores the terminal outcome of each attempted application. It is persisted with the snapshot, but it is not a write-ahead log and does not provide crash recovery or a durable record of every intermediate phase. The journal retains the most recent 1,024 operations.
+The operation journal stores the terminal outcome of each attempted reconciliation operation. It is persisted with the snapshot, but it is not a write-ahead log and does not provide crash recovery or a durable record of every intermediate phase. The journal retains the most recent 1,024 operations.
 
-FileStateStore is a local single-writer store. Atomic replacement protects a snapshot from partial file writes, but multi-process locking, schema migrations, encryption at rest, and recovery orchestration are not implemented.
+FileStateStore is a local single-writer store. Calls through one ReconcileEngine instance are serialized; use one engine instance for a given store. Atomic replacement protects a snapshot from partial file writes, but cross-process coordination, schema migrations, encryption at rest, and recovery orchestration are not implemented.
 
 ## Linux host inspection
 
