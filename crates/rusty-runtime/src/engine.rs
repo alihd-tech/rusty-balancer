@@ -280,6 +280,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                         operation.authorizations.push(authorization_record(
                             observe_grant,
                             OperationAction::Observe,
+                            observe_target.as_ref(),
+                            observe_host_context.as_ref(),
                         ));
                         snapshot.operations.record(operation);
                         report.failed.push((
@@ -322,6 +324,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
+                        None,
+                        host_context.as_ref(),
                     ));
                     snapshot.operations.record(operation);
                 }
@@ -372,6 +376,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 operation.authorizations.push(authorization_record(
                     observe_grant,
                     OperationAction::Observe,
+                    None,
+                    host_context.as_ref(),
                 ));
                 snapshot.operations.record(operation);
                 report.failed.push((resource.id.clone(), detail));
@@ -545,7 +551,12 @@ impl<S: StateStore> ReconcileEngine<S> {
             ));
             operation
                 .authorizations
-                .push(authorization_record(apply_grant, OperationAction::Apply));
+                .push(authorization_record(
+                    apply_grant,
+                    OperationAction::Apply,
+                    Some(&plan.target),
+                    Some(&operation_host_context),
+                ));
             operation.phase = OperationPhase::Applying;
             snapshot.operations.record(operation.clone());
             self.persist_if_changed(&mut snapshot, &mut persisted)
@@ -664,7 +675,12 @@ impl<S: StateStore> ReconcileEngine<S> {
             };
             operation
                 .authorizations
-                .push(authorization_record(verify_grant, OperationAction::Observe));
+                .push(authorization_record(
+                    verify_grant,
+                    OperationAction::Observe,
+                    Some(&plan.target),
+                    Some(&operation_host_context),
+                ));
 
             let verified = handler.observe(resource, &verify_context).await;
             match verified {
@@ -868,6 +884,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         operation.authorizations.push(authorization_record(
             rollback_grant,
             OperationAction::Rollback,
+            Some(&target),
+            Some(&operation_host_context),
         ));
         snapshot.operations.record(operation.clone());
         self.persist_if_changed(snapshot, persisted).await?;
@@ -943,7 +961,12 @@ impl<S: StateStore> ReconcileEngine<S> {
         };
         operation
             .authorizations
-            .push(authorization_record(verify_grant, OperationAction::Observe));
+            .push(authorization_record(
+                verify_grant,
+                OperationAction::Observe,
+                Some(&target),
+                Some(&operation_host_context),
+            ));
 
         let restored = handler.observe(resource, &observe_context).await;
         match restored {
@@ -1038,12 +1061,16 @@ fn failed_operation(
 fn authorization_record(
     grant: AuthorizationGrant,
     action: OperationAction,
+    target: Option<&TargetIdentity>,
+    host_context: Option<&HostExecutionContext>,
 ) -> OperationAuthorization {
     OperationAuthorization {
         principal_id: grant.principal_id,
         policy_id: grant.policy_id,
         action,
         granted_unix_ms: grant.granted_unix_ms,
+        target_fingerprint: target.map(|value| value.fingerprint.clone()),
+        host_fingerprint: host_context.map(HostExecutionContext::fingerprint),
     }
 }
 
