@@ -35,11 +35,21 @@ The current ReconcileEngine uses the existing StateStore:
 
 The snapshot generation increments only when the persisted snapshot changes. Older snapshots without an operation journal remain readable.
 
+### Persistence format and migration
+
+FileStateStore writes a versioned envelope around the runtime snapshot. The current envelope schema is version 1. Pre-envelope JSON snapshots are recognized as version 0 and upgraded on first load; the migration preserves the existing desired state, observations, and operation journal, and rewrites the file using the existing atomic-replacement procedure. A snapshot from a newer, unsupported schema is rejected without being overwritten. The public RuntimeSnapshot data model remains independent of the on-disk envelope.
+
+### Restart recovery
+
+Call `ReconcileEngine::recover()` once after constructing the engine during process startup. It loads the persisted desired resources, observes each resource again, and applies only resources that are missing or drifted. Already converged resources remain untouched. Recovery uses the same serialized engine path and persists the resulting observations and operation outcomes.
+
+ResourceHandler implementations must make `apply` idempotent for the same resource ID and revision. If a process stops after an external host change but before the corresponding snapshot is committed, recovery may repeat that apply. This is at-least-once recovery, not exactly-once execution. Non-idempotent host operations must not be exposed through this handler contract.
+
 A submitted batch is **upsert-only**. Resources omitted from a batch are retained; omission does not request deletion. The handler contract currently supports observation and application only. Deletion is intentionally deferred until resource-removal semantics are defined.
 
-The operation journal stores terminal outcomes for application attempts and observation failures. A resource already in the desired state is treated as a no-op and does not create an operation entry. The journal is persisted with the snapshot, but it is not a write-ahead log and does not provide crash recovery or a durable record of every intermediate phase. The journal retains the most recent 1,024 operations.
+The operation journal stores terminal outcomes for application attempts and observation failures. A resource already in the desired state is treated as a no-op and does not create an operation entry. The journal is persisted with the snapshot, but it is not a write-ahead log and does not preserve intermediate phases or guarantee exactly-once recovery. The journal retains the most recent 1,024 operations.
 
-FileStateStore is a local single-writer store. Calls through one ReconcileEngine instance are serialized; use one engine instance for a given store. Atomic replacement protects a snapshot from partial file writes, but cross-process coordination, schema migrations, encryption at rest, and recovery orchestration are not implemented.
+FileStateStore is a local single-writer store. Calls through one ReconcileEngine instance are serialized; use one engine instance for a given store. Atomic replacement protects a snapshot from partial file writes, but cross-process coordination, retry/backoff, dependency ordering, automatic scheduling, privileged mutation, and crash-safe write-ahead logging are not implemented.
 
 ## Linux host inspection
 
