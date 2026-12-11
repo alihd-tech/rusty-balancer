@@ -1,4 +1,5 @@
 use crate::{
+    host::{CapabilityState, HostCapabilityGate},
     model::{
         DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
     },
@@ -25,6 +26,8 @@ pub struct ResourceHandlerCapabilities {
     pub can_apply: bool,
     pub can_rollback: bool,
     #[serde(default)]
+    pub supported_platforms: Vec<String>,
+    #[serde(default)]
     pub required_host_capabilities: Vec<String>,
 }
 
@@ -36,6 +39,7 @@ impl ResourceHandlerCapabilities {
             can_observe: true,
             can_apply: false,
             can_rollback: false,
+            supported_platforms: Vec::new(),
             required_host_capabilities: Vec::new(),
         }
     }
@@ -119,6 +123,7 @@ pub struct AuthorizationRequest {
     pub kind: ResourceKind,
     pub revision: u64,
     pub required_host_capabilities: Vec<String>,
+    pub supported_platforms: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -154,6 +159,53 @@ impl ExecutionAuthorizer for ReadOnlyAuthorizer {
             request.principal.id.clone(),
             "runtime.read_only",
         ))
+    }
+}
+
+/// Enforces detected host capabilities before delegating to the configured
+/// principal/action authorization policy. Only positively verified evidence
+/// is admissible; unavailable, degraded and unknown states all fail closed.
+pub struct CapabilityGatedAuthorizer<A> {
+    inner: A,
+    gate: HostCapabilityGate,
+}
+
+impl<A> CapabilityGatedAuthorizer<A> {
+    pub fn new(inner: A, gate: HostCapabilityGate) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A> {
+    fn authorize(
+        &self,
+        request: &AuthorizationRequest,
+    ) -> Result<AuthorizationGrant, AuthorizationError> {
+        let snapshot = self.gate.snapshot();
+        if !request.supported_platforms.is_empty()
+            && !request
+                .supported_platforms
+                .iter()
+                .any(|platform| platform == &snapshot.platform)
+        {
+            return Err(AuthorizationError::new(format!(
+                "handler does not support host platform {}",
+                snapshot.platform
+            )));
+        }
+        for check in snapshot.assess(&request.required_host_capabilities) {
+            if check.state != CapabilityState::Available {
+                return Err(AuthorizationError::new(format!(
+                    "host capability {} is {:?}: {}",
+                    check.id,
+                    check.state,
+                    check
+                        .detail
+                        .unwrap_or_else(|| "no supporting evidence".into())
+                )));
+            }
+        }
+        self.inner.authorize(request)
     }
 }
 
@@ -399,6 +451,23 @@ impl ResourceHandlerRegistry {
                 "rollback requires apply support".into(),
             ));
         }
+        let mut platforms = capabilities.supported_platforms.clone();
+        platforms.sort();
+        platforms.dedup();
+        if platforms.len() != capabilities.supported_platforms.len()
+            || platforms.iter().any(|value| {
+                value.is_empty()
+                    || value.len() > 32
+                    || !value.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    })
+            })
+        {
+            return Err(RegistryError::CapabilityMismatch(
+                kind,
+                "supported platforms must be unique lowercase platform identifiers".into(),
+            ));
+        }
         let mut required = capabilities.required_host_capabilities.clone();
         required.sort();
         required.dedup();
@@ -504,6 +573,67 @@ mod tests {
         ) -> HandlerFuture<'a, ()> {
             Box::pin(async { Err(HandlerError::new("read-only handler")) })
         }
+    }
+
+    struct AllowAll;
+
+    impl ExecutionAuthorizer for AllowAll {
+        fn authorize(
+            &self,
+            request: &AuthorizationRequest,
+        ) -> Result<AuthorizationGrant, AuthorizationError> {
+            Ok(AuthorizationGrant::new(
+                request.principal.id.clone(),
+                "test.allow_all",
+            ))
+        }
+    }
+
+    fn authorization_request() -> AuthorizationRequest {
+        AuthorizationRequest {
+            principal: ExecutionPrincipal::system(),
+            action: OperationAction::Apply,
+            resource_id: crate::model::ResourceId("network:wan0".into()),
+            kind: ResourceKind::Network,
+            revision: 1,
+            required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
+            supported_platforms: vec!["linux".into()],
+        }
+    }
+
+    #[test]
+    fn capability_gate_fails_closed_for_unknown_and_unavailable_evidence() {
+        let identity = crate::host::HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test".into(),
+        };
+        let gate = HostCapabilityGate::new(crate::host::HostCapabilitySnapshot::unknown(&identity));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+
+        let error = authorizer.authorize(&authorization_request()).unwrap_err();
+        assert!(error.message.contains("Unknown"));
+        assert!(error.message.contains("net_admin"));
+    }
+
+    #[test]
+    fn capability_gate_delegates_only_after_every_requirement_is_available() {
+        let identity = crate::host::HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test".into(),
+        };
+        let mut snapshot = crate::host::HostCapabilitySnapshot::unknown(&identity);
+        snapshot.capabilities.insert(
+            "host.linux.capability.net_admin.effective".into(),
+            crate::host::HostCapabilityEvidence {
+                state: CapabilityState::Available,
+                source: "/proc/self/status".into(),
+                detail: Some("effective capability present".into()),
+            },
+        );
+        let gate = HostCapabilityGate::new(snapshot);
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        let grant = authorizer.authorize(&authorization_request()).unwrap();
+        assert_eq!(grant.policy_id, "test.allow_all");
     }
 
     #[test]

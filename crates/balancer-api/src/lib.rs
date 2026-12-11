@@ -220,7 +220,11 @@ async fn host_runtime(State(api): State<Arc<Api>>) -> impl IntoResponse {
 
 async fn host_runtime_capabilities(State(api): State<Arc<Api>>) -> impl IntoResponse {
     let status = runtime_status(&api);
-    Json(json!({ "handlers": status.handler_capabilities }))
+    Json(json!({
+        "host_capabilities": status.host_capabilities,
+        "handlers": status.handler_capabilities,
+        "availability": status.handler_availability
+    }))
 }
 
 async fn host_runtime_ready(State(api): State<Arc<Api>>) -> Response {
@@ -384,6 +388,8 @@ mod tests {
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["handlers"], json!([]));
+        assert_eq!(value["availability"], json!([]));
+        assert!(value["host_capabilities"].is_null());
 
         let status = app.oneshot(authorized("/v1/status")).await.unwrap();
         assert_eq!(status.status(), StatusCode::OK);

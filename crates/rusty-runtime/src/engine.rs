@@ -174,6 +174,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 resource,
                 OperationAction::Observe,
                 &capabilities.required_host_capabilities,
+                &capabilities.supported_platforms,
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -411,6 +412,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 resource,
                 OperationAction::Apply,
                 &required_capabilities,
+                &capabilities.supported_platforms,
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -508,6 +510,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 resource,
                 OperationAction::Observe,
                 &required_capabilities,
+                &capabilities.supported_platforms,
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -613,6 +616,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         resource: &DesiredResource,
         action: OperationAction,
         required_host_capabilities: &[String],
+        supported_platforms: &[String],
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         self.authorizer.authorize(&AuthorizationRequest {
             principal: principal.clone(),
@@ -621,6 +625,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             kind: resource.kind,
             revision: resource.revision,
             required_host_capabilities: required_host_capabilities.to_vec(),
+            supported_platforms: supported_platforms.to_vec(),
         })
     }
 
@@ -656,6 +661,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             resource,
             OperationAction::Rollback,
             &required_host_capabilities,
+            &capabilities.supported_platforms,
         ) {
             Ok(grant) => grant,
             Err(error) => {
@@ -706,6 +712,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             resource,
             OperationAction::Observe,
             &required_host_capabilities,
+            &capabilities.supported_platforms,
         ) {
             Ok(grant) => grant,
             Err(error) => {
@@ -972,7 +979,8 @@ mod tests {
                 can_observe: true,
                 can_apply: true,
                 can_rollback: true,
-                required_host_capabilities: vec!["network.interface.configure".into()],
+                supported_platforms: vec!["linux".into()],
+                required_host_capabilities: vec!["host.linux.network.interfaces.read".into()],
             }
         }
 
@@ -993,7 +1001,7 @@ mod tests {
             Ok(ExecutionPlan {
                 summary: "configure the declared network interface".into(),
                 reversible: self.reversible.unwrap_or(true),
-                required_host_capabilities: vec!["network.link.write".into()],
+                required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
             })
         }
 
