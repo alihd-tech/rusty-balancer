@@ -1132,6 +1132,7 @@ mod tests {
             HandlerError, HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerRegistry,
             TypedResourceHandler,
         },
+        host::{HostExecutionContext, HostInspector, NamespaceIdentity, TargetIdentity, TargetScope, TargetValidation},
         model::{
             NetworkSpec, ResourceKind, ResourceSpecType, RuntimeSnapshot, TypedDesiredResource,
         },
@@ -1224,6 +1225,16 @@ mod tests {
                 summary: "configure the declared network interface".into(),
                 reversible: self.reversible.unwrap_or(true),
                 required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
+                target: TargetIdentity::new(
+                    ResourceKind::Network,
+                    _desired.id.clone(),
+                    format!("netdev:{}", _desired.spec.interface),
+                    TargetScope::NetworkInterface {
+                        name: _desired.spec.interface.clone(),
+                        ifindex: 2,
+                        namespace_inode: 11,
+                    },
+                ),
             })
         }
 
@@ -1283,6 +1294,60 @@ mod tests {
         }
     }
 
+    struct TestHostInspector;
+
+    impl HostInspector for TestHostInspector {
+        fn inspect(&self) -> Result<crate::host::HostIdentity, std::io::Error> {
+            Ok(crate::host::HostIdentity {
+                platform: "linux".into(),
+                kernel_release: "test-kernel".into(),
+            })
+        }
+
+        fn inspect_execution_context(&self) -> Result<HostExecutionContext, std::io::Error> {
+            Ok(HostExecutionContext {
+                platform: "linux".into(),
+                kernel_release: "test-kernel".into(),
+                boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
+                namespaces: vec![
+                    NamespaceIdentity { kind: "mnt".into(), inode: 10 },
+                    NamespaceIdentity { kind: "net".into(), inode: 11 },
+                    NamespaceIdentity { kind: "pid".into(), inode: 12 },
+                ],
+                cgroup_membership: Some("0::/".into()),
+                observed_at_unix_ms: 1,
+            })
+        }
+
+        fn revalidate_target(
+            &self,
+            target: &TargetIdentity,
+            expected_host: &HostExecutionContext,
+        ) -> TargetValidation {
+            if target.validate().is_ok() && expected_host.is_complete() {
+                TargetValidation::verified(target, expected_host, "test target remains stable")
+            } else {
+                TargetValidation::unknown(target, expected_host, "test target cannot be verified")
+            }
+        }
+    }
+
+    fn test_engine<A>(
+        handlers: ResourceHandlerRegistry,
+        authorizer: A,
+        store: MemoryStore,
+    ) -> ReconcileEngine<MemoryStore>
+    where
+        A: ExecutionAuthorizer + 'static,
+    {
+        ReconcileEngine::with_host_inspector(
+            handlers,
+            authorizer,
+            store,
+            Arc::new(TestHostInspector),
+        )
+    }
+
     #[derive(Clone, Copy)]
     struct AllowAllAuthorizer;
 
@@ -1332,7 +1397,7 @@ mod tests {
         let store = MemoryStore::default();
         let handler = FakeNetworkHandler::default();
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired_resource()))
@@ -1356,7 +1421,7 @@ mod tests {
         let store = MemoryStore::default();
         let handler = FakeNetworkHandler::default();
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(registry(handler), ReadOnlyAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), ReadOnlyAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired_resource()))
@@ -1384,7 +1449,7 @@ mod tests {
         };
         let rollback_count = Arc::clone(&handler.rollback_count);
         let state = Arc::clone(&handler.observed);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired))
@@ -1409,7 +1474,7 @@ mod tests {
             ..FakeNetworkHandler::default()
         };
         let rollback_count = Arc::clone(&handler.rollback_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired_resource()))
@@ -1433,7 +1498,7 @@ mod tests {
             ..FakeNetworkHandler::default()
         };
         let rollback_count = Arc::clone(&handler.rollback_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired_resource()))
@@ -1453,7 +1518,7 @@ mod tests {
         let store = MemoryStore::default();
         let mut desired = desired_resource();
         desired.spec["shell"] = serde_json::json!("must never be interpreted");
-        let engine = ReconcileEngine::new(
+        let engine = test_engine(
             ResourceHandlerRegistry::default(),
             ReadOnlyAuthorizer,
             store.clone(),
@@ -1470,7 +1535,7 @@ mod tests {
     async fn missing_handler_is_visible_and_desired_state_remains_recoverable() {
         let store = MemoryStore::default();
         let desired = desired_resource();
-        let engine = ReconcileEngine::new(
+        let engine = test_engine(
             ResourceHandlerRegistry::default(),
             ReadOnlyAuthorizer,
             store.clone(),
@@ -1520,7 +1585,7 @@ mod tests {
             ..FakeNetworkHandler::default()
         };
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine.recover().await.unwrap();
 
@@ -1550,7 +1615,7 @@ mod tests {
 
         let handler = FakeNetworkHandler::default();
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store);
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store);
 
         let report = engine.recover().await.unwrap();
 
