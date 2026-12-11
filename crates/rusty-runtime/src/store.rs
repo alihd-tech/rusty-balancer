@@ -93,8 +93,8 @@ impl StateStore for FileStateStore {
             match tokio::fs::read(&self.path).await {
                 Ok(bytes) => {
                     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-                    let is_versioned = value.get("schema_version").is_some()
-                        && value.get("snapshot").is_some();
+                    let is_versioned =
+                        value.get("schema_version").is_some() && value.get("snapshot").is_some();
 
                     if is_versioned {
                         let persisted: PersistedSnapshot = serde_json::from_value(value)?;

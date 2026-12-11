@@ -371,7 +371,9 @@ mod tests {
         let desired = desired_resource();
         let mut persisted = store.snapshot();
         persisted.generation = 6;
-        persisted.desired.insert(desired.id.clone(), desired.clone());
+        persisted
+            .desired
+            .insert(desired.id.clone(), desired.clone());
         store.save(&persisted).await.unwrap();
 
         // A fresh handler represents a fresh process: no in-memory observation survives.
@@ -391,11 +393,18 @@ mod tests {
         assert_eq!(recovered.desired.get(&desired.id), Some(&desired));
         let expected_fingerprint = fingerprint(&desired.spec);
         assert_eq!(
-            recovered.observed.get(&desired.id).map(|state| state.fingerprint.as_str()),
+            recovered
+                .observed
+                .get(&desired.id)
+                .map(|state| state.fingerprint.as_str()),
             Some(expected_fingerprint.as_str())
         );
         assert_eq!(
-            recovered.operations.operations.last().map(|operation| &operation.phase),
+            recovered
+                .operations
+                .operations
+                .last()
+                .map(|operation| &operation.phase),
             Some(&OperationPhase::Committed)
         );
     }
@@ -414,7 +423,9 @@ mod tests {
         let mut persisted = store.snapshot();
         persisted.generation = 12;
         persisted.desired.insert(desired.id.clone(), desired.clone());
-        persisted.observed.insert(desired.id.clone(), observed.clone());
+        persisted
+            .observed
+            .insert(desired.id.clone(), observed.clone());
         store.save(&persisted).await.unwrap();
 
         let handler = FakeHandler::default();
