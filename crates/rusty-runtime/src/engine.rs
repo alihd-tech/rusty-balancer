@@ -890,6 +890,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             .as_ref()
             .cloned()
             .ok_or_else(|| "no host target revalidator is configured".to_owned())?;
+        let target_fingerprint = target.fingerprint.clone();
+        let host_fingerprint = expected_host.fingerprint();
         let target = target.clone();
         let expected_host = expected_host.clone();
         let validation = tokio::task::spawn_blocking(move || {
@@ -898,8 +900,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         .await
         .map_err(|error| format!("host target revalidation task failed: {error}"))?;
         if validation.state != TargetValidationState::Verified
-            || validation.target_fingerprint != target.fingerprint
-            || validation.host_fingerprint != expected_host.fingerprint()
+            || validation.target_fingerprint != target_fingerprint
+            || validation.host_fingerprint != host_fingerprint
         {
             return Err(format!("{:?}: {}", validation.state, validation.detail));
         }
