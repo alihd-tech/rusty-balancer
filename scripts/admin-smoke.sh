@@ -37,11 +37,9 @@ admin -f "$base/v1/status" | grep -q '"revision":1'
 admin -f "$base/v1/status" | grep -q '"host_runtime":'
 echo "checking /v1/host-runtime"
 admin -f "$base/v1/host-runtime" >"$tmp/host-runtime"
-cat "$tmp/host-runtime"
 grep -q '"phase":"ready"' "$tmp/host-runtime"
 echo "checking /health/host-runtime"
 host_health_code="$(curl --noproxy '*' --max-time 5 -sS -o "$tmp/host-health" -w '%{http_code}' -H "Authorization: Bearer $token" "$base/health/host-runtime")"
-cat "$tmp/host-health"
 echo "host-runtime health HTTP status: $host_health_code"
 [[ "$host_health_code" == 200 ]]
 grep -q '"phase":"ready"' "$tmp/host-health"

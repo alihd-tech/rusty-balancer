@@ -374,7 +374,7 @@ curl -H "Authorization: Bearer $TOKEN" \
   http://127.0.0.1:9090/v1/status
 ```
 
-The API exposes data-plane health and readiness, separate host-runtime health and status, Prometheus metrics, route and upstream inventory, revision-checked configuration apply/reload/rollback, cache purge, and manual certificate reload. Configuration changes are process-local and are not written back to disk. Listener, TLS identity, transport, HTTP/3, admin, and global admission-limit changes require a restart.
+The API exposes data-plane health and readiness, separate host-runtime health and status, Prometheus metrics, route and upstream inventory, revision-checked configuration apply/reload/rollback, cache purge, and manual certificate reload. Configuration changes are process-local and are not written back to disk. Listener, TLS identity, transport, HTTP/3, admin, runtime state-file path, and global admission-limit changes require a restart.
 
 See [Management API](docs/management.md).
 
