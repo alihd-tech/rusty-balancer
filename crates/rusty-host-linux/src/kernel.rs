@@ -143,12 +143,12 @@ impl LinuxHost {
             Ok(entries) => {
                 let (count, failures) =
                     entries.fold((0_usize, 0_usize), |(count, failures), entry| {
-                    if entry.is_ok() {
-                        (count + 1, failures)
-                    } else {
-                        (count, failures + 1)
-                    }
-                });
+                        if entry.is_ok() {
+                            (count + 1, failures)
+                        } else {
+                            (count, failures + 1)
+                        }
+                    });
                 add(
                     "host.linux.network.interfaces.read",
                     if failures == 0 {
