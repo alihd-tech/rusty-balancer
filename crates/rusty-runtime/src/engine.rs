@@ -403,6 +403,7 @@ impl<S: StateStore> ReconcileEngine<S> {
 
             if let Err(error) = apply_result {
                 let detail = format!("apply failed: {error}");
+                let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
                     handler,
                     resource,

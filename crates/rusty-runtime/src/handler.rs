@@ -456,7 +456,7 @@ impl ResourceHandlerRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::NetworkSpec;
+    use crate::model::{NetworkSpec, ResourceSpecType};
 
     struct NetworkObserver;
 
