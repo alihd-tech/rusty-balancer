@@ -193,7 +193,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 .filter(|operation| !operation.phase.is_terminal())
                 .cloned();
 
-            if pending.as_ref().is_some_and(|operation| operation.plan.is_none()) {
+            if pending
+                .as_ref()
+                .is_some_and(|operation| operation.plan.is_none())
+            {
                 let mut operation = pending.clone().expect("pending operation was checked");
                 operation.phase = OperationPhase::Failed;
                 operation.detail = Some(
@@ -213,9 +216,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 .as_ref()
                 .and_then(|operation| operation.plan.as_ref())
                 .map(|plan| (plan.target.clone(), plan.host_context.clone()));
-            if pending_target.as_ref().is_some_and(|(target, context)| {
-                target.is_none() || context.is_none()
-            }) {
+            if pending_target
+                .as_ref()
+                .is_some_and(|(target, context)| target.is_none() || context.is_none())
+            {
                 let mut operation = pending.clone().expect("pending operation was checked");
                 let detail = "persisted operation is missing target identity or host context; explicit reconciliation is required".to_owned();
                 operation.phase = OperationPhase::Failed;
@@ -233,8 +237,12 @@ impl<S: StateStore> ReconcileEngine<S> {
                 (observe_target.as_ref(), observe_host_context.as_ref())
             {
                 if let Err(detail) = self.revalidate_target(target, expected_host) {
-                    let detail = format!("persisted target revalidation denied before observation: {detail}");
-                    let mut operation = pending.clone().expect("target belongs to a pending operation");
+                    let detail = format!(
+                        "persisted target revalidation denied before observation: {detail}"
+                    );
+                    let mut operation = pending
+                        .clone()
+                        .expect("target belongs to a pending operation");
                     operation.phase = OperationPhase::Failed;
                     operation.detail = Some(detail.clone());
                     snapshot.operations.record(operation);
@@ -278,7 +286,9 @@ impl<S: StateStore> ReconcileEngine<S> {
                 (observe_target.as_ref(), observe_host_context.as_ref())
             {
                 if let Err(detail) = self.revalidate_target(target, expected_host) {
-                    let detail = format!("target revalidation denied immediately before observation: {detail}");
+                    let detail = format!(
+                        "target revalidation denied immediately before observation: {detail}"
+                    );
                     if let Some(mut operation) = pending.clone() {
                         operation.phase = OperationPhase::Failed;
                         operation.detail = Some(detail.clone());
@@ -469,12 +479,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             let (plan, operation_host_context) = match planned {
                 Ok(value) => value,
                 Err(detail) => {
-                    let mut operation = failed_operation(
-                        resource,
-                        &operation_id,
-                        observed.clone(),
-                        detail.clone(),
-                    );
+                    let mut operation =
+                        failed_operation(resource, &operation_id, observed.clone(), detail.clone());
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
@@ -497,8 +503,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 report.failed.push((resource.id.clone(), detail));
                 continue;
             }
-            if plan.target.resource_kind != resource.kind || plan.target.resource_id != resource.id {
-                let detail = "execution plan target does not match the desired resource identity".to_owned();
+            if plan.target.resource_kind != resource.kind || plan.target.resource_id != resource.id
+            {
+                let detail =
+                    "execution plan target does not match the desired resource identity".to_owned();
                 snapshot.operations.record(failed_operation(
                     resource,
                     &operation_id,
@@ -509,7 +517,9 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
             if !operation_host_context.is_complete() || operation_host_context.validate().is_err() {
-                let detail = "execution plan is not bound to a complete, valid host execution context".to_owned();
+                let detail =
+                    "execution plan is not bound to a complete, valid host execution context"
+                        .to_owned();
                 snapshot.operations.record(failed_operation(
                     resource,
                     &operation_id,
@@ -607,26 +617,26 @@ impl<S: StateStore> ReconcileEngine<S> {
                 observe_target.as_ref(),
                 observe_host_context.as_ref(),
             ));
-            operation
-                .authorizations
-                .push(authorization_record(
-                    apply_grant,
-                    OperationAction::Apply,
-                    Some(&plan.target),
-                    Some(&operation_host_context),
-                ));
+            operation.authorizations.push(authorization_record(
+                apply_grant,
+                OperationAction::Apply,
+                Some(&plan.target),
+                Some(&operation_host_context),
+            ));
             operation.phase = OperationPhase::Applying;
             snapshot.operations.record(operation.clone());
             self.persist_if_changed(&mut snapshot, &mut persisted)
                 .await?;
 
             if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context) {
-                let detail = format!("target revalidation denied immediately before apply: {detail}");
+                let detail =
+                    format!("target revalidation denied immediately before apply: {detail}");
                 operation.phase = OperationPhase::Failed;
                 operation.detail = Some(detail.clone());
                 snapshot.operations.record(operation);
                 report.failed.push((resource.id.clone(), detail));
-                self.persist_if_changed(&mut snapshot, &mut persisted).await?;
+                self.persist_if_changed(&mut snapshot, &mut persisted)
+                    .await?;
                 continue;
             }
 
@@ -731,16 +741,15 @@ impl<S: StateStore> ReconcileEngine<S> {
                     continue;
                 }
             };
-            operation
-                .authorizations
-                .push(authorization_record(
-                    verify_grant,
-                    OperationAction::Observe,
-                    Some(&plan.target),
-                    Some(&operation_host_context),
-                ));
+            operation.authorizations.push(authorization_record(
+                verify_grant,
+                OperationAction::Observe,
+                Some(&plan.target),
+                Some(&operation_host_context),
+            ));
             if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context) {
-                let cause = format!("target revalidation denied immediately before verification: {detail}");
+                let cause =
+                    format!("target revalidation denied immediately before verification: {detail}");
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
                     RollbackRequest {
@@ -901,9 +910,10 @@ impl<S: StateStore> ReconcileEngine<S> {
             required_host_capabilities,
             cause,
         } = request;
-        let target_and_context = operation.plan.as_ref().and_then(|plan| {
-            Some((plan.target.as_ref()?, plan.host_context.as_ref()?))
-        });
+        let target_and_context = operation
+            .plan
+            .as_ref()
+            .and_then(|plan| Some((plan.target.as_ref()?, plan.host_context.as_ref()?)));
         let (target, operation_host_context) = match target_and_context {
             Some((target, host_context)) => (target.clone(), host_context.clone()),
             None => {
@@ -970,7 +980,9 @@ impl<S: StateStore> ReconcileEngine<S> {
         self.persist_if_changed(snapshot, persisted).await?;
 
         if let Err(detail) = self.revalidate_target(&target, &operation_host_context) {
-            let detail = format!("{cause}; target revalidation denied immediately before rollback: {detail}");
+            let detail = format!(
+                "{cause}; target revalidation denied immediately before rollback: {detail}"
+            );
             operation.phase = OperationPhase::Failed;
             operation.detail = Some(detail.clone());
             snapshot.operations.record(operation.clone());
@@ -1038,16 +1050,16 @@ impl<S: StateStore> ReconcileEngine<S> {
                 return Ok(());
             }
         };
-        operation
-            .authorizations
-            .push(authorization_record(
-                verify_grant,
-                OperationAction::Observe,
-                Some(&target),
-                Some(&operation_host_context),
-            ));
+        operation.authorizations.push(authorization_record(
+            verify_grant,
+            OperationAction::Observe,
+            Some(&target),
+            Some(&operation_host_context),
+        ));
         if let Err(detail) = self.revalidate_target(&target, &operation_host_context) {
-            let detail = format!("{cause}; target revalidation denied immediately before rollback verification: {detail}");
+            let detail = format!(
+                "{cause}; target revalidation denied immediately before rollback verification: {detail}"
+            );
             operation.phase = OperationPhase::Failed;
             operation.detail = Some(detail.clone());
             snapshot.operations.record(operation.clone());
@@ -1247,7 +1259,10 @@ mod tests {
             HandlerError, HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerRegistry,
             TypedResourceHandler,
         },
-        host::{HostExecutionContext, HostInspector, NamespaceIdentity, TargetIdentity, TargetScope, TargetValidation},
+        host::{
+            HostExecutionContext, HostInspector, NamespaceIdentity, TargetIdentity, TargetScope,
+            TargetValidation,
+        },
         model::{
             NetworkSpec, ResourceKind, ResourceSpecType, RuntimeSnapshot, TypedDesiredResource,
         },
@@ -1367,7 +1382,10 @@ mod tests {
             Box::pin(async move {
                 assert!(context.idempotency_key.contains(":apply:"));
                 assert!(context.target.is_some());
-                assert!(context.host_context.as_ref().is_some_and(HostExecutionContext::is_complete));
+                assert!(context
+                    .host_context
+                    .as_ref()
+                    .is_some_and(HostExecutionContext::is_complete));
                 apply_count.fetch_add(1, Ordering::Relaxed);
                 if fail_apply {
                     return Err(HandlerError::new("injected apply failure"));
@@ -1461,9 +1479,18 @@ mod tests {
             kernel_release: "test-kernel".into(),
             boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
             namespaces: vec![
-                NamespaceIdentity { kind: "mnt".into(), inode: 10 },
-                NamespaceIdentity { kind: "net".into(), inode: 11 },
-                NamespaceIdentity { kind: "pid".into(), inode: 12 },
+                NamespaceIdentity {
+                    kind: "mnt".into(),
+                    inode: 10,
+                },
+                NamespaceIdentity {
+                    kind: "net".into(),
+                    inode: 11,
+                },
+                NamespaceIdentity {
+                    kind: "pid".into(),
+                    inode: 12,
+                },
             ],
             cgroup_membership: Some("0::/".into()),
             observed_at_unix_ms: 1,
