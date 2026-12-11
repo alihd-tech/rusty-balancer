@@ -154,6 +154,10 @@ async fn serve(
     let signal = tokio::spawn(async move {
         shutdown().await;
         shutdown_status.mark_stopping();
+        tracing::info!(
+            phase = ?shutdown_status.snapshot().phase,
+            "host runtime entering graceful shutdown"
+        );
         stop.cancel();
         http_shutdown.graceful_shutdown(Some(Duration::from_secs(30)));
         https_shutdown.graceful_shutdown(Some(Duration::from_secs(30)));
@@ -231,6 +235,10 @@ async fn serve(
         return Err(error);
     }
     runtime_status.mark_stopped();
+    tracing::info!(
+        phase = ?runtime_status.snapshot().phase,
+        "host runtime shutdown completed"
+    );
     Ok(())
 }
 

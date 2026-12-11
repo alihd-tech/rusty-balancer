@@ -81,4 +81,9 @@ target/debug/rusty-balancer --config "$tmp/config.toml" config reload | grep -q 
 [[ "$(admin -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"expected_revision":2}' "$base/v1/config/reload")" == 409 ]]
 target/debug/rusty-balancer --config "$tmp/config.toml" config rollback --expected-revision 3 | grep -q 'Configuration revision: 4'
 target/debug/rusty-balancer --config "$tmp/config.toml" cache purge --expected-revision 4 | grep -q 'Entries removed: 0'
-echo 'Management and operator CLI smoke checks passed'
+kill -TERM "$pid"
+timeout 40s bash -c 'while ! grep -q "host runtime shutdown completed" "$1"; do sleep 0.1; done' _ "$tmp/log"
+wait "$pid"
+pid=''
+grep -q 'host runtime entering graceful shutdown' "$tmp/log"
+echo 'Management, operator CLI, and graceful shutdown smoke checks passed'
