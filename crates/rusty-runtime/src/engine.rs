@@ -1582,7 +1582,20 @@ mod tests {
             OperationPhase::Committed
         );
         assert!(snapshot.operations.operations[0].after.is_some());
-        assert_eq!(snapshot.operations.operations[0].authorizations.len(), 3);
+        let authorizations = &snapshot.operations.operations[0].authorizations;
+        assert_eq!(authorizations.len(), 3);
+        assert!(authorizations[0].target_fingerprint.is_none());
+        assert!(authorizations[0].host_fingerprint.is_some());
+        assert!(authorizations[1].target_fingerprint.is_some());
+        assert!(authorizations[1].host_fingerprint.is_some());
+        assert_eq!(
+            authorizations[1].target_fingerprint,
+            authorizations[2].target_fingerprint
+        );
+        assert_eq!(
+            authorizations[1].host_fingerprint,
+            authorizations[2].host_fingerprint
+        );
     }
 
     #[tokio::test]
