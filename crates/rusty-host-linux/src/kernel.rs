@@ -23,6 +23,7 @@ pub struct HostCapabilities {
 pub struct LinuxHost {
     proc_root: PathBuf,
     sys_root: PathBuf,
+    run_root: PathBuf,
 }
 
 impl Default for LinuxHost {
@@ -33,9 +34,16 @@ impl Default for LinuxHost {
 
 impl LinuxHost {
     pub fn new(proc_root: impl Into<PathBuf>, sys_root: impl Into<PathBuf>) -> Self {
+        let proc_root = proc_root.into();
+        let sys_root = sys_root.into();
+        let run_root = proc_root
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("/"))
+            .join("run");
         Self {
-            proc_root: proc_root.into(),
-            sys_root: sys_root.into(),
+            proc_root,
+            sys_root,
+            run_root,
         }
     }
 
@@ -116,6 +124,34 @@ impl LinuxHost {
                     .into(),
             ),
         );
+
+        let systemd_runtime = self.run_root.join("systemd/system");
+        match std::fs::metadata(&systemd_runtime) {
+            Ok(metadata) if metadata.is_dir() => add(
+                "host.linux.service_manager.systemd",
+                CapabilityState::Available,
+                "/run/systemd/system",
+                Some("systemd runtime directory exists".into()),
+            ),
+            Ok(_) => add(
+                "host.linux.service_manager.systemd",
+                CapabilityState::Unavailable,
+                "/run/systemd/system",
+                Some("systemd runtime path is not a directory".into()),
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => add(
+                "host.linux.service_manager.systemd",
+                CapabilityState::Unavailable,
+                "/run/systemd/system",
+                Some("systemd runtime directory is absent".into()),
+            ),
+            Err(error) => add(
+                "host.linux.service_manager.systemd",
+                CapabilityState::Unknown,
+                "/run/systemd/system",
+                Some(error.to_string()),
+            ),
+        }
 
         let net_namespace = self.proc_root.join("self/ns/net");
         match std::fs::read_link(&net_namespace) {
