@@ -123,7 +123,6 @@ pub struct AuthorizationRequest {
     pub kind: ResourceKind,
     pub revision: u64,
     pub required_host_capabilities: Vec<String>,
-    #[serde(default)]
     pub supported_platforms: Vec<String>,
 }
 
