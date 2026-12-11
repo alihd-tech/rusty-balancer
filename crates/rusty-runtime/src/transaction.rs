@@ -1,4 +1,7 @@
-use crate::model::{ObservedResource, ResourceId, ResourceKind};
+use crate::{
+    host::{HostExecutionContext, TargetIdentity},
+    model::{ObservedResource, ResourceId, ResourceKind},
+};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,6 +46,12 @@ pub struct OperationPlanRecord {
     pub reversible: bool,
     #[serde(default)]
     pub required_host_capabilities: Vec<String>,
+    /// Missing target data is retained for legacy snapshots but is never
+    /// sufficient to resume a mutating operation.
+    #[serde(default)]
+    pub target: Option<TargetIdentity>,
+    #[serde(default)]
+    pub host_context: Option<HostExecutionContext>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
