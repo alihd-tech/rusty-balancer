@@ -204,7 +204,9 @@ impl RuntimeStatusHandle {
             let handlers_unavailable = status.handler_availability.iter().any(|handler| {
                 matches!(
                     handler.state,
-                    HandlerAvailabilityState::Unavailable | HandlerAvailabilityState::Degraded
+                    HandlerAvailabilityState::Unsupported
+                        | HandlerAvailabilityState::Unavailable
+                        | HandlerAvailabilityState::Degraded
                 )
             });
             if matches!(status.phase, RuntimePhase::Ready | RuntimePhase::Degraded) {
