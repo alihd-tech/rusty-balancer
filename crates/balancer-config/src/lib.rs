@@ -16,6 +16,8 @@ pub struct Config {
     pub tls: Option<TlsConfig>,
     pub admin: Option<AdminConfig>,
     #[serde(default)]
+    pub runtime: RuntimeConfig,
+    #[serde(default)]
     pub transport: transport::TransportConfig,
     pub http3: Option<transport::Http3Config>,
     #[serde(default)]
@@ -63,6 +65,21 @@ pub struct AcmeConfig {
 pub struct AdminConfig {
     pub listen: SocketAddr,
     pub token_file: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuntimeConfig {
+    /// Versioned desired/observed state file, relative to the process working directory.
+    pub state_file: PathBuf,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            state_file: PathBuf::from("state/runtime.json"),
+        }
+    }
 }
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
@@ -379,6 +396,11 @@ impl Config {
                 bail!("admin listener must be loopback-only with a distinct nonzero port and token file");
             }
         }
+        if self.runtime.state_file.as_os_str().is_empty()
+            || self.runtime.state_file.file_name().is_none()
+        {
+            bail!("runtime.state_file must name a nonempty file path");
+        }
         if let Some(h3) = &self.http3 {
             h3.validate(self.tls.as_ref(), &self.transport)?;
         }
@@ -523,6 +545,21 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_state_file_has_a_safe_default_and_rejects_empty_paths() {
+        let config = Config::parse(
+            "listen = \"127.0.0.1:8080\"\n[[routes]]\nstatic_dir = \"public\"",
+        )
+        .unwrap();
+        assert_eq!(
+            config.runtime.state_file,
+            PathBuf::from("state/runtime.json")
+        );
+
+        let invalid = "listen = \"127.0.0.1:8080\"\n[runtime]\nstate_file = \"\"\n[[routes]]\nstatic_dir = \"public\"";
+        assert!(Config::parse(invalid).is_err());
+    }
+
     #[test]
     fn boundary_matching() {
         assert!(path_matches("/api", "/api/v1"));

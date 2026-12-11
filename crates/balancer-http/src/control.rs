@@ -118,8 +118,9 @@ impl Control {
             || next.traffic.max_connections != prior.traffic.max_connections
             || next.transport != prior.transport
             || next.http3 != prior.http3
+            || next.runtime != prior.runtime
         {
-            bail!("listener, TLS, transport, admin identity and global concurrency limit require restart");
+            bail!("listener, TLS, transport, admin identity, runtime state store and global concurrency limit require restart");
         }
         let revision = old
             .revision
