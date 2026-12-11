@@ -685,7 +685,10 @@ mod tests {
     fn capability_snapshot_for_request(
         request: &AuthorizationRequest,
     ) -> crate::host::HostCapabilitySnapshot {
-        let context = request.host_context.as_ref().expect("test request has host context");
+        let context = request
+            .host_context
+            .as_ref()
+            .expect("test request has host context");
         let identity = crate::host::HostIdentity {
             platform: context.platform.clone(),
             kernel_release: context.kernel_release.clone(),
