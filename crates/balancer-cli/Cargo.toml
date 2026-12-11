@@ -26,3 +26,5 @@ http-body-util.workspace = true
 hyper-util.workspace = true
 serde_json.workspace = true
 hyper.workspace = true
+rusty-host-linux.workspace = true
+rusty-runtime.workspace = true

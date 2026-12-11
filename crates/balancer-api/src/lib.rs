@@ -11,6 +11,7 @@ use axum::{
 use axum_server::tls_rustls::RustlsConfig;
 use balancer_config::{Config, MAX_CONFIG_BYTES};
 use balancer_http::control::Control;
+use rusty_runtime::{RuntimePhase, RuntimeStatus, RuntimeStatusHandle};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -67,6 +68,7 @@ struct Api {
     manual: Option<RustlsConfig>,
     mutation: tokio::sync::Mutex<()>,
     admission: tokio::sync::Semaphore,
+    runtime: Option<RuntimeStatusHandle>,
 }
 
 pub fn router(
@@ -75,6 +77,16 @@ pub fn router(
     config_path: PathBuf,
     manual: Option<RustlsConfig>,
 ) -> Router {
+    router_with_runtime(control, token, config_path, manual, None)
+}
+
+pub fn router_with_runtime(
+    control: Arc<Control>,
+    token: Token,
+    config_path: PathBuf,
+    manual: Option<RustlsConfig>,
+    runtime: Option<RuntimeStatusHandle>,
+) -> Router {
     let state = Arc::new(Api {
         control,
         token,
@@ -82,12 +94,15 @@ pub fn router(
         manual,
         mutation: tokio::sync::Mutex::new(()),
         admission: tokio::sync::Semaphore::new(8),
+        runtime,
     });
     Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
+        .route("/health/host-runtime", get(host_runtime_ready))
         .route("/metrics", get(metrics))
         .route("/v1/status", get(status))
+        .route("/v1/host-runtime", get(host_runtime))
         .route("/v1/upstreams", get(upstreams))
         .route("/v1/routes", get(routes))
         .route("/v1/certificates", get(certificates))
@@ -188,8 +203,36 @@ async fn ready(State(api): State<Arc<Api>>) -> Response {
     )
         .into_response()
 }
+fn runtime_status(api: &Api) -> RuntimeStatus {
+    api.runtime
+        .as_ref()
+        .map(RuntimeStatusHandle::snapshot)
+        .unwrap_or_else(RuntimeStatus::disabled)
+}
+
+async fn host_runtime(State(api): State<Arc<Api>>) -> impl IntoResponse {
+    Json(runtime_status(&api))
+}
+
+async fn host_runtime_ready(State(api): State<Arc<Api>>) -> Response {
+    let status = runtime_status(&api);
+    let ready = status.phase == RuntimePhase::Ready;
+    (
+        if ready {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        Json(status),
+    )
+        .into_response()
+}
+
 async fn status(State(api): State<Arc<Api>>) -> impl IntoResponse {
-    Json(api.control.snapshot())
+    let mut value = serde_json::to_value(api.control.snapshot()).unwrap_or_else(|_| json!({}));
+    value["host_runtime"] =
+        serde_json::to_value(runtime_status(&api)).unwrap_or(serde_json::Value::Null);
+    Json(value)
 }
 async fn upstreams(State(api): State<Arc<Api>>) -> impl IntoResponse {
     let s = api.control.snapshot();
@@ -285,6 +328,49 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use tower::ServiceExt;
+    #[tokio::test]
+    async fn host_runtime_health_is_separate_from_data_plane_readiness() {
+        let config = "listen = \"127.0.0.1:8080\"\n[[routes]]\nstatic_dir = \"public\"";
+        let control = Control::new(Config::parse(config).unwrap());
+        let secret = "01234567890123456789012345678901";
+        let runtime = RuntimeStatusHandle::new();
+        runtime.set_phase(RuntimePhase::Degraded);
+        let app = router_with_runtime(
+            control,
+            Token(Sha256::digest(secret).into()),
+            "unused".into(),
+            None,
+            Some(runtime),
+        );
+        let authorized = |path: &'static str| {
+            Request::builder()
+                .uri(path)
+                .header("authorization", format!("Bearer {secret}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        let data_plane = app
+            .clone()
+            .oneshot(authorized("/health/ready"))
+            .await
+            .unwrap();
+        assert_eq!(data_plane.status(), StatusCode::OK);
+
+        let host_runtime = app
+            .clone()
+            .oneshot(authorized("/health/host-runtime"))
+            .await
+            .unwrap();
+        assert_eq!(host_runtime.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let status = app.oneshot(authorized("/v1/status")).await.unwrap();
+        assert_eq!(status.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(status.into_body(), 4096).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["host_runtime"]["phase"], "degraded");
+    }
+
     #[tokio::test]
     async fn auth_and_revision_contract() {
         let config = "listen = \"127.0.0.1:8080\"\n[[routes]]\nstatic_dir = \"public\"";
