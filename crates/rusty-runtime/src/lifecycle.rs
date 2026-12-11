@@ -313,11 +313,12 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         match engine.recover().await {
             Ok(report) => {
                 status.set_recovery(RecoverySummary::from(&report));
-                let handlers_unavailable = status
-                    .snapshot()
-                    .handler_availability
-                    .iter()
-                    .any(|handler| {
+                let handlers_unavailable =
+                    status
+                        .snapshot()
+                        .handler_availability
+                        .iter()
+                        .any(|handler| {
                         matches!(
                             handler.state,
                             HandlerAvailabilityState::Unavailable
@@ -388,12 +389,12 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         match self.engine.reconcile_as(desired, principal).await {
             Ok(report) => {
                 self.status.set_recovery(RecoverySummary::from(&report));
-                let handlers_unavailable = self
-                    .status
-                    .snapshot()
-                    .handler_availability
-                    .iter()
-                    .any(|handler| {
+                let handlers_unavailable =
+                    self.status
+                        .snapshot()
+                        .handler_availability
+                        .iter()
+                        .any(|handler| {
                         matches!(
                             handler.state,
                             HandlerAvailabilityState::Unavailable
