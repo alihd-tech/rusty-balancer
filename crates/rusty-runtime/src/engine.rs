@@ -972,6 +972,7 @@ mod tests {
                 can_observe: true,
                 can_apply: true,
                 can_rollback: true,
+                supported_platforms: vec!["linux".into()],
                 required_host_capabilities: vec!["network.interface.configure".into()],
             }
         }

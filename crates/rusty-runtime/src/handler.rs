@@ -1,4 +1,5 @@
 use crate::{
+    host::{CapabilityState, HostCapabilityGate},
     model::{
         DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
     },
@@ -24,6 +25,8 @@ pub struct ResourceHandlerCapabilities {
     pub can_observe: bool,
     pub can_apply: bool,
     pub can_rollback: bool,
+    #[serde(default)]
+    pub supported_platforms: Vec<String>,
     #[serde(default)]
     pub required_host_capabilities: Vec<String>,
 }
@@ -154,6 +157,39 @@ impl ExecutionAuthorizer for ReadOnlyAuthorizer {
             request.principal.id.clone(),
             "runtime.read_only",
         ))
+    }
+}
+
+/// Enforces detected host capabilities before delegating to the configured
+/// principal/action authorization policy. Only positively verified evidence
+/// is admissible; unavailable, degraded and unknown states all fail closed.
+pub struct CapabilityGatedAuthorizer<A> {
+    inner: A,
+    gate: HostCapabilityGate,
+}
+
+impl<A> CapabilityGatedAuthorizer<A> {
+    pub fn new(inner: A, gate: HostCapabilityGate) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A> {
+    fn authorize(
+        &self,
+        request: &AuthorizationRequest,
+    ) -> Result<AuthorizationGrant, AuthorizationError> {
+        for check in self.gate.assess(&request.required_host_capabilities) {
+            if check.state != CapabilityState::Available {
+                return Err(AuthorizationError::new(format!(
+                    "host capability {} is {:?}: {}",
+                    check.id,
+                    check.state,
+                    check.detail.unwrap_or_else(|| "no supporting evidence".into())
+                )));
+            }
+        }
+        self.inner.authorize(request)
     }
 }
 
@@ -397,6 +433,23 @@ impl ResourceHandlerRegistry {
             return Err(RegistryError::CapabilityMismatch(
                 kind,
                 "rollback requires apply support".into(),
+            ));
+        }
+        let mut platforms = capabilities.supported_platforms.clone();
+        platforms.sort();
+        platforms.dedup();
+        if platforms.len() != capabilities.supported_platforms.len()
+            || platforms.iter().any(|value| {
+                value.is_empty()
+                    || value.len() > 32
+                    || !value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            })
+        {
+            return Err(RegistryError::CapabilityMismatch(
+                kind,
+                "supported platforms must be unique lowercase platform identifiers".into(),
             ));
         }
         let mut required = capabilities.required_host_capabilities.clone();

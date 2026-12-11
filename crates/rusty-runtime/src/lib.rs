@@ -11,14 +11,18 @@ pub mod transaction;
 
 pub use engine::{fingerprint, ReconcileEngine, ReconcileReport};
 pub use handler::{
-    AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionAuthorizer,
+    AuthorizationError, AuthorizationGrant, AuthorizationRequest, CapabilityGatedAuthorizer,
+    ExecutionAuthorizer,
     ExecutionPlan, ExecutionPrincipal, HandlerError, HandlerFuture, ReadOnlyAuthorizer,
     RegistryError, ResourceHandlerCapabilities, ResourceHandlerRegistry, TypedResourceHandler,
 };
-pub use host::{HostIdentity, HostInspector};
+pub use host::{
+    CapabilityCheck, CapabilityState, HostCapabilityEvidence, HostCapabilityGate,
+    HostCapabilitySnapshot, HostIdentity, HostInspector,
+};
 pub use lifecycle::{
-    RecoverySummary, RuntimeBootstrapError, RuntimeLifecycle, RuntimePhase, RuntimeStatus,
-    RuntimeStatusHandle,
+    HandlerAvailability, HandlerAvailabilityState, RecoverySummary, RuntimeBootstrapError,
+    RuntimeLifecycle, RuntimePhase, RuntimeStatus, RuntimeStatusHandle,
 };
 pub use model::{
     AddressFamily, DesiredResource, FirewallAction, FirewallPolicySpec, FirewallRule,

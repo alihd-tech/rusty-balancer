@@ -1,11 +1,14 @@
 use crate::{
     engine::{ReconcileEngine, ReconcileReport},
     handler::{
-        ExecutionAuthorizer, ExecutionPrincipal, ResourceHandlerCapabilities,
-        ResourceHandlerRegistry,
+        CapabilityGatedAuthorizer, ExecutionAuthorizer, ExecutionPrincipal,
+        ResourceHandlerCapabilities, ResourceHandlerRegistry,
     },
-    host::{HostIdentity, HostInspector},
-    model::DesiredResource,
+    host::{
+        CapabilityCheck, CapabilityState, HostCapabilityGate, HostCapabilitySnapshot,
+        HostIdentity, HostInspector,
+    },
+    model::{DesiredResource, ResourceKind},
     store::{StateStore, StoreError},
 };
 use serde::Serialize;
@@ -46,14 +49,82 @@ impl From<&ReconcileReport> for RecoverySummary {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandlerAvailabilityState {
+    Available,
+    Unsupported,
+    Unavailable,
+    Degraded,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct HandlerAvailability {
+    pub kind: ResourceKind,
+    pub state: HandlerAvailabilityState,
+    pub checks: Vec<CapabilityCheck>,
+    pub reason: Option<String>,
+}
+
+fn evaluate_handler_availability(
+    capabilities: &[ResourceHandlerCapabilities],
+    snapshot: Option<&HostCapabilitySnapshot>,
+) -> Vec<HandlerAvailability> {
+    capabilities
+        .iter()
+        .map(|handler| {
+            let platform = snapshot.map(|value| value.platform.as_str());
+            if !handler.supported_platforms.is_empty()
+                && platform.is_some_and(|value| !handler.supported_platforms.iter().any(|p| p == value))
+            {
+                return HandlerAvailability {
+                    kind: handler.kind,
+                    state: HandlerAvailabilityState::Unsupported,
+                    checks: Vec::new(),
+                    reason: Some(format!(
+                        "handler supports {:?}, host platform is {}",
+                        handler.supported_platforms,
+                        platform.unwrap_or("unknown")
+                    )),
+                };
+            }
+            let checks = match snapshot {
+                Some(snapshot) => snapshot.assess(&handler.required_host_capabilities),
+                None => handler.required_host_capabilities.iter().map(|id| CapabilityCheck {
+                    id: id.clone(),
+                    state: CapabilityState::Unknown,
+                    source: None,
+                    detail: Some("host capabilities have not been inspected".into()),
+                }).collect(),
+            };
+            let state = if checks.iter().any(|check| check.state == CapabilityState::Degraded) {
+                HandlerAvailabilityState::Degraded
+            } else if checks.iter().any(|check| check.state != CapabilityState::Available) {
+                HandlerAvailabilityState::Unavailable
+            } else {
+                HandlerAvailabilityState::Available
+            };
+            HandlerAvailability {
+                kind: handler.kind,
+                state,
+                checks,
+                reason: None,
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct RuntimeStatus {
     pub phase: RuntimePhase,
     pub host: Option<HostIdentity>,
+    pub host_capabilities: Option<HostCapabilitySnapshot>,
     pub recovery: Option<RecoverySummary>,
     pub error: Option<String>,
     #[serde(default)]
     pub handler_capabilities: Vec<ResourceHandlerCapabilities>,
+    #[serde(default)]
+    pub handler_availability: Vec<HandlerAvailability>,
 }
 
 impl RuntimeStatus {
@@ -61,9 +132,11 @@ impl RuntimeStatus {
         Self {
             phase: RuntimePhase::Disabled,
             host: None,
+            host_capabilities: None,
             recovery: None,
             error: None,
             handler_capabilities: Vec::new(),
+            handler_availability: Vec::new(),
         }
     }
 }
@@ -79,12 +152,15 @@ impl RuntimeStatusHandle {
     pub fn with_handler_capabilities(
         handler_capabilities: Vec<ResourceHandlerCapabilities>,
     ) -> Self {
+        let handler_availability = evaluate_handler_availability(&handler_capabilities, None);
         Self(Arc::new(RwLock::new(RuntimeStatus {
             phase: RuntimePhase::Starting,
             host: None,
+            host_capabilities: None,
             recovery: None,
             error: None,
             handler_capabilities,
+            handler_availability,
         })))
     }
 
@@ -101,6 +177,14 @@ impl RuntimeStatusHandle {
 
     pub fn set_host(&self, host: HostIdentity) {
         self.update(|status| status.host = Some(host));
+    }
+
+    pub fn set_host_capabilities(&self, snapshot: HostCapabilitySnapshot) {
+        self.update(|status| {
+            status.handler_availability =
+                evaluate_handler_availability(&status.handler_capabilities, Some(&snapshot));
+            status.host_capabilities = Some(snapshot);
+        });
     }
 
     pub fn set_recovery(&self, recovery: RecoverySummary) {
@@ -167,6 +251,8 @@ impl std::error::Error for RuntimeBootstrapError {
 pub struct RuntimeLifecycle<S> {
     engine: ReconcileEngine<S>,
     status: RuntimeStatusHandle,
+    inspector: Arc<dyn HostInspector>,
+    capability_gate: HostCapabilityGate,
 }
 
 impl<S: StateStore> RuntimeLifecycle<S> {
@@ -182,33 +268,58 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         I: HostInspector + Send + 'static,
         A: ExecutionAuthorizer + 'static,
     {
-        let status = RuntimeStatusHandle::with_handler_capabilities(handlers.capabilities());
+        let handler_capabilities = handlers.capabilities();
+        let status = RuntimeStatusHandle::with_handler_capabilities(handler_capabilities);
         status.set_phase(RuntimePhase::InspectingHost);
+        let inspector: Arc<dyn HostInspector> = Arc::new(inspector);
+        let inspector_for_task = Arc::clone(&inspector);
 
-        let host = match tokio::task::spawn_blocking(move || inspector.inspect()).await {
-            Ok(Ok(host)) => host,
-            Ok(Err(error)) => {
-                status.mark_failed(error.to_string());
-                return Err(RuntimeBootstrapError::HostInspection(error));
-            }
-            Err(error) => {
-                status.mark_failed(error.to_string());
-                return Err(RuntimeBootstrapError::HostInspectionTask(error.to_string()));
-            }
-        };
+        let (host, host_capabilities) =
+            match tokio::task::spawn_blocking(move || {
+                let host = inspector_for_task.inspect()?;
+                let capabilities = inspector_for_task.inspect_capabilities(&host);
+                Ok::<_, std::io::Error>((host, capabilities))
+            })
+            .await
+            {
+                Ok(Ok(result)) => result,
+                Ok(Err(error)) => {
+                    status.mark_failed(error.to_string());
+                    return Err(RuntimeBootstrapError::HostInspection(error));
+                }
+                Err(error) => {
+                    status.mark_failed(error.to_string());
+                    return Err(RuntimeBootstrapError::HostInspectionTask(error.to_string()));
+                }
+            };
         status.set_host(host);
+        status.set_host_capabilities(host_capabilities.clone());
         status.set_phase(RuntimePhase::Recovering);
 
-        let engine = ReconcileEngine::new(handlers, authorizer, store);
+        let capability_gate = HostCapabilityGate::new(host_capabilities);
+        let guarded_authorizer =
+            CapabilityGatedAuthorizer::new(authorizer, capability_gate.clone());
+        let engine = ReconcileEngine::new(handlers, guarded_authorizer, store);
         match engine.recover().await {
             Ok(report) => {
                 status.set_recovery(RecoverySummary::from(&report));
-                status.set_phase(if report.failed.is_empty() {
+                let handlers_unavailable = status.snapshot().handler_availability.iter().any(
+                    |handler| matches!(
+                        handler.state,
+                        HandlerAvailabilityState::Unavailable | HandlerAvailabilityState::Degraded
+                    ),
+                );
+                status.set_phase(if report.failed.is_empty() && !handlers_unavailable {
                     RuntimePhase::Ready
                 } else {
                     RuntimePhase::Degraded
                 });
-                Ok(Self { engine, status })
+                Ok(Self {
+                    engine,
+                    status,
+                    inspector,
+                    capability_gate,
+                })
             }
             Err(error) => {
                 status.mark_failed(error.to_string());
@@ -225,6 +336,25 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         self.engine.handler_capabilities()
     }
 
+    /// Refresh read-only host evidence before admitting another reconciliation.
+    /// A failed inspection produces unknown evidence, which fails closed.
+    pub async fn refresh_host_capabilities(&self) -> HostCapabilitySnapshot {
+        let identity = self.status.snapshot().host.unwrap_or(HostIdentity {
+            platform: "unknown".into(),
+            kernel_release: "unknown".into(),
+        });
+        let inspector = Arc::clone(&self.inspector);
+        let fallback_identity = identity.clone();
+        let snapshot = tokio::task::spawn_blocking(move || {
+            inspector.inspect_capabilities(&identity)
+        })
+        .await
+        .unwrap_or_else(|_| HostCapabilitySnapshot::unknown(&fallback_identity));
+        self.capability_gate.replace(snapshot.clone());
+        self.status.set_host_capabilities(snapshot.clone());
+        snapshot
+    }
+
     /// Reconcile new desired state through the same serialized engine used at startup.
     pub async fn reconcile(
         &self,
@@ -239,11 +369,18 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         desired: &[DesiredResource],
         principal: ExecutionPrincipal,
     ) -> Result<ReconcileReport, StoreError> {
+        self.refresh_host_capabilities().await;
         self.status.set_phase(RuntimePhase::Reconciling);
         match self.engine.reconcile_as(desired, principal).await {
             Ok(report) => {
                 self.status.set_recovery(RecoverySummary::from(&report));
-                self.status.set_phase(if report.failed.is_empty() {
+                let handlers_unavailable = self.status.snapshot().handler_availability.iter().any(
+                    |handler| matches!(
+                        handler.state,
+                        HandlerAvailabilityState::Unavailable | HandlerAvailabilityState::Degraded
+                    ),
+                );
+                self.status.set_phase(if report.failed.is_empty() && !handlers_unavailable {
                     RuntimePhase::Ready
                 } else {
                     RuntimePhase::Degraded
@@ -315,6 +452,7 @@ mod tests {
                 can_observe: true,
                 can_apply: true,
                 can_rollback: true,
+                supported_platforms: vec!["linux".into()],
                 required_host_capabilities: vec!["service.manager.read".into()],
             }
         }
