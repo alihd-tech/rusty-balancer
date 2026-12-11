@@ -30,7 +30,7 @@ P0.6 separates three concepts:
 2. **Detected evidence:** the platform adapter reports each capability as `available`, `unavailable`, `unknown`, or `degraded`, with a source and observation time.
 3. **Admission:** the runtime permits an action only when every required capability is positively `available` and the handler supports the detected platform. Unknown, unavailable, and degraded evidence fail closed.
 
-The Linux adapter performs read-only inspection of procfs and sysfs. It reports cgroup v2 mount state, current network namespace visibility, interface enumeration, nftables module evidence, and the process effective `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` bits. It does not create namespaces, change links, load modules, or issue privileged probes. The namespace-creation capability is deliberately `unknown` until a safe and authoritative non-mutating evidence source exists.
+The Linux adapter performs read-only inspection of procfs, sysfs, and the systemd runtime marker. It reports cgroup v2 mount state, current network namespace visibility, interface enumeration, nftables module evidence, systemd runtime availability, and the process effective `CAP_NET_ADMIN` and `CAP_SYS_ADMIN` bits. It does not create namespaces, change links, load modules, or issue privileged probes. The namespace-creation capability is deliberately `unknown` until a safe and authoritative non-mutating evidence source exists.
 
 An effective Linux capability bit is scoped to the current process and its user namespace. It is not proof that an operation against a particular host or network namespace will succeed. Concrete handlers must still validate target ownership, namespace context, and operation-specific permissions immediately before acting.
 
