@@ -426,6 +426,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
+                        None,
+                        host_context.as_ref(),
                     ));
                     snapshot.operations.record(operation);
                     report.failed.push((resource.id.clone(), detail));
@@ -511,6 +513,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
+                        None,
+                        host_context.as_ref(),
                     ));
                     snapshot.operations.record(operation);
                     report.failed.push((resource.id.clone(), detail));
@@ -548,6 +552,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 observe_grant,
                 OperationAction::Observe,
+                None,
+                host_context.as_ref(),
             ));
             operation
                 .authorizations
