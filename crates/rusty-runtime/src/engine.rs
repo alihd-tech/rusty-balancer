@@ -174,6 +174,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 resource,
                 OperationAction::Observe,
                 &capabilities.required_host_capabilities,
+                &capabilities.supported_platforms,
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -411,6 +412,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 resource,
                 OperationAction::Apply,
                 &required_capabilities,
+                &capabilities.supported_platforms,
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -613,6 +615,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         resource: &DesiredResource,
         action: OperationAction,
         required_host_capabilities: &[String],
+        supported_platforms: &[String],
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         self.authorizer.authorize(&AuthorizationRequest {
             principal: principal.clone(),
@@ -621,6 +624,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             kind: resource.kind,
             revision: resource.revision,
             required_host_capabilities: required_host_capabilities.to_vec(),
+            supported_platforms: supported_platforms.to_vec(),
         })
     }
 
@@ -656,6 +660,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             resource,
             OperationAction::Rollback,
             &required_host_capabilities,
+            &capabilities.supported_platforms,
         ) {
             Ok(grant) => grant,
             Err(error) => {
