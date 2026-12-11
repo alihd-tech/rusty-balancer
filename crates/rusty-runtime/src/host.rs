@@ -38,6 +38,8 @@ pub struct HostCapabilitySnapshot {
     pub platform: String,
     pub kernel_release: String,
     pub observed_at_unix_ms: u128,
+    #[serde(default)]
+    pub execution_context_fingerprint: Option<String>,
     pub capabilities: std::collections::BTreeMap<String, HostCapabilityEvidence>,
 }
 
@@ -56,6 +58,7 @@ impl HostCapabilitySnapshot {
             platform: identity.platform.clone(),
             kernel_release: identity.kernel_release.clone(),
             observed_at_unix_ms: 0,
+            execution_context_fingerprint: None,
             capabilities: std::collections::BTreeMap::new(),
         }
     }
