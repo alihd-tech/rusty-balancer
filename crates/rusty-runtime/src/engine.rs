@@ -546,7 +546,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 report.failed.push((resource.id.clone(), detail));
                 continue;
             }
-            if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context).await {
+            if let Err(detail) = self
+                .revalidate_target(&plan.target, &operation_host_context)
+                .await
+            {
                 let detail = format!("target revalidation denied before authorization: {detail}");
                 snapshot.operations.record(failed_operation(
                     resource,
@@ -644,7 +647,10 @@ impl<S: StateStore> ReconcileEngine<S> {
             self.persist_if_changed(&mut snapshot, &mut persisted)
                 .await?;
 
-            if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context).await {
+            if let Err(detail) = self
+                .revalidate_target(&plan.target, &operation_host_context)
+                .await
+            {
                 let detail =
                     format!("target revalidation denied immediately before apply: {detail}");
                 operation.phase = OperationPhase::Failed;
@@ -703,7 +709,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 Some(plan.target.clone()),
                 Some(operation_host_context.clone()),
             );
-            if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context).await {
+            if let Err(detail) = self
+                .revalidate_target(&plan.target, &operation_host_context)
+                .await
+            {
                 let cause = format!("post-apply target revalidation failed: {detail}");
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
@@ -762,7 +771,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 Some(&plan.target),
                 Some(&operation_host_context),
             ));
-            if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context).await {
+            if let Err(detail) = self
+                .revalidate_target(&plan.target, &operation_host_context)
+                .await
+            {
                 let cause =
                     format!("target revalidation denied immediately before verification: {detail}");
                 let before_for_rollback = operation.before.clone();
@@ -950,7 +962,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 return Ok(());
             }
         };
-        if let Err(detail) = self.revalidate_target(&target, &operation_host_context).await {
+        if let Err(detail) = self
+            .revalidate_target(&target, &operation_host_context)
+            .await
+        {
             let detail = format!("{cause}; rollback target revalidation denied: {detail}");
             operation.phase = OperationPhase::Failed;
             operation.detail = Some(detail.clone());
@@ -1001,7 +1016,10 @@ impl<S: StateStore> ReconcileEngine<S> {
         snapshot.operations.record(operation.clone());
         self.persist_if_changed(snapshot, persisted).await?;
 
-        if let Err(detail) = self.revalidate_target(&target, &operation_host_context).await {
+        if let Err(detail) = self
+            .revalidate_target(&target, &operation_host_context)
+            .await
+        {
             let detail = format!(
                 "{cause}; target revalidation denied immediately before rollback: {detail}"
             );
@@ -1042,7 +1060,10 @@ impl<S: StateStore> ReconcileEngine<S> {
             Some(target.clone()),
             Some(operation_host_context.clone()),
         );
-        if let Err(detail) = self.revalidate_target(&target, &operation_host_context).await {
+        if let Err(detail) = self
+            .revalidate_target(&target, &operation_host_context)
+            .await
+        {
             let detail = format!("{cause}; rollback target changed before verification: {detail}");
             operation.phase = OperationPhase::Failed;
             operation.detail = Some(detail.clone());
@@ -1077,7 +1098,10 @@ impl<S: StateStore> ReconcileEngine<S> {
             Some(&target),
             Some(&operation_host_context),
         ));
-        if let Err(detail) = self.revalidate_target(&target, &operation_host_context).await {
+        if let Err(detail) = self
+            .revalidate_target(&target, &operation_host_context)
+            .await
+        {
             let detail = format!(
                 "{cause}; target revalidation denied immediately before rollback verification: {detail}"
             );
