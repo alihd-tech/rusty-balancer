@@ -233,7 +233,7 @@ impl TargetScope {
                     || name.len() > 15
                     || !name
                         .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
                     || *ifindex == 0
                     || *namespace_inode == 0
                 {
@@ -263,10 +263,14 @@ impl TargetScope {
                 device,
                 inode,
             } => {
-                let segments = path.split('/').collect::<Vec<_>>();
+                let invalid_segment = path != "/"
+                    && path
+                        .split('/')
+                        .skip(1)
+                        .any(|segment| segment.is_empty() || segment == "." || segment == "..");
                 if !path.starts_with('/')
                     || path.len() > 4096
-                    || segments.iter().any(|segment| *segment == "." || *segment == "..")
+                    || invalid_segment
                     || *device == 0
                     || *inode == 0
                 {
@@ -321,6 +325,21 @@ impl TargetIdentity {
         scope: TargetScope,
     ) -> Self {
         let locator = locator.into();
+        let scope = match scope {
+            TargetScope::Process {
+                pid,
+                start_time_ticks,
+                mut namespaces,
+            } => {
+                namespaces.sort();
+                TargetScope::Process {
+                    pid,
+                    start_time_ticks,
+                    namespaces,
+                }
+            }
+            other => other,
+        };
         let fingerprint = Self::calculate_fingerprint(resource_kind, &resource_id, &locator, &scope);
         Self {
             resource_kind,
@@ -335,7 +354,7 @@ impl TargetIdentity {
         self.resource_id.validate()?;
         if self.locator.trim().is_empty()
             || self.locator.len() > 512
-            || self.locator.chars().any(char::is_control)
+            || self.locator.chars().any(|character| character.is_control() || character.is_whitespace())
         {
             return Err("target locator must be 1..=512 printable characters".into());
         }
