@@ -239,7 +239,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 .is_some_and(|(target, context)| target.is_none() || context.is_none())
             {
                 let mut operation = pending.clone().expect("pending operation was checked");
-                let detail = "persisted operation is missing target identity or host context; explicit reconciliation is required".to_owned();
+                let detail = "persisted operation has no target-scoped identity or host context; explicit reconciliation is required".to_owned();
                 operation.phase = OperationPhase::Failed;
                 operation.detail = Some(detail.clone());
                 snapshot.operations.record(operation);
