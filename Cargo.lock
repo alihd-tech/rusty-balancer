@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "balancer-api"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "balancer-config"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "http",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "balancer-http"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "balancer-http3"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -408,14 +408,14 @@ dependencies = [
 
 [[package]]
 name = "balancer-lb"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "balancer-config",
 ]
 
 [[package]]
 name = "balancer-middleware"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "balancer-config",
@@ -430,11 +430,11 @@ dependencies = [
 
 [[package]]
 name = "balancer-observability"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "balancer-proxy"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "axum",
  "axum-server",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "balancer-tls"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "balancer-transport"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "balancer-config",
@@ -1795,7 +1795,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-balancer"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1823,7 +1823,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-host-linux"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "rusty-runtime",
  "serde",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-runtime"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ipnet",
  "serde",
