@@ -683,7 +683,7 @@ mod tests {
             TargetScope::Host,
         );
 
-        std::os::unix::fs::remove_file(root.join("proc/self/ns/net")).unwrap();
+        std::fs::remove_file(root.join("proc/self/ns/net")).unwrap();
         std::os::unix::fs::symlink("net:[99]", root.join("proc/self/ns/net")).unwrap();
         let result = host.revalidate_target(&target, &context);
         assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
