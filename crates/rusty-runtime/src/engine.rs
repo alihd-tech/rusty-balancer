@@ -232,7 +232,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 .as_ref()
                 .is_some_and(|actual| is_converged(resource, actual))
             {
-                if let Some(mut operation) = pending {
+                if let Some(mut operation) = previous_operation.clone() {
                     operation.phase = OperationPhase::Committed;
                     operation.after = observed.clone();
                     operation.detail = None;
@@ -378,9 +378,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                     observed.clone(),
                 ),
             };
-            if operation.before.is_none() && operation.phase == OperationPhase::Planned {
-                operation.before = observed.clone();
-            }
+            operation.rollback_allowed = plan.reversible;
             operation.phase = OperationPhase::Authorized;
             operation.detail = Some(plan.summary.clone());
             operation.authorizations.push(authorization_record(
@@ -560,8 +558,9 @@ impl<S: StateStore> ReconcileEngine<S> {
         snapshot: &mut RuntimeSnapshot,
         persisted: &mut RuntimeSnapshot,
     ) -> Result<(), StoreError> {
-        if !capabilities.can_rollback {
-            let detail = format!("{cause}; handler does not support rollback");
+        if !operation.rollback_allowed || !capabilities.can_rollback {
+            snapshot.observed.remove(&resource.id);
+            let detail = format!("{cause}; handler or execution plan does not support rollback");
             operation.phase = OperationPhase::Failed;
             operation.detail = Some(detail.clone());
             snapshot.operations.record(operation.clone());
@@ -577,6 +576,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         ) {
             Ok(grant) => grant,
             Err(error) => {
+                snapshot.observed.remove(&resource.id);
                 let detail = format!("{cause}; rollback authorization denied: {error}");
                 operation.phase = OperationPhase::Failed;
                 operation.detail = Some(detail.clone());
@@ -586,6 +586,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             }
         };
 
+        snapshot.observed.remove(&resource.id);
         operation.phase = OperationPhase::RollingBack;
         operation.detail = Some(cause.clone());
         operation.authorizations.push(authorization_record(
@@ -605,6 +606,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             .rollback(resource, before.as_ref(), &rollback_context)
             .await
         {
+            snapshot.observed.remove(&resource.id);
             let detail = format!("{cause}; rollback failed: {error}");
             operation.phase = OperationPhase::Failed;
             operation.detail = Some(detail.clone());
@@ -623,6 +625,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         ) {
             Ok(grant) => grant,
             Err(error) => {
+                snapshot.observed.remove(&resource.id);
                 let detail = format!(
                     "{cause}; rollback completed but verification authorization failed: {error}"
                 );
@@ -657,6 +660,15 @@ impl<S: StateStore> ReconcileEngine<S> {
                 ));
             }
             Ok(actual) => {
+                if let Some(value) = actual.as_ref() {
+                    if value.id == resource.id && value.kind == resource.kind {
+                        snapshot.observed.insert(resource.id.clone(), value.clone());
+                    } else {
+                        snapshot.observed.remove(&resource.id);
+                    }
+                } else {
+                    snapshot.observed.remove(&resource.id);
+                }
                 let detail = format!(
                     "{cause}; rollback verification failed{}",
                     actual.map_or_else(String::new, |value| {
@@ -671,6 +683,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 report.failed.push((resource.id.clone(), detail));
             }
             Err(error) => {
+                snapshot.observed.remove(&resource.id);
                 let detail = format!("{cause}; rollback verification observation failed: {error}");
                 operation.phase = OperationPhase::Failed;
                 operation.detail = Some(detail.clone());
@@ -859,6 +872,7 @@ mod tests {
         fail_apply: bool,
         mismatch_after_apply: bool,
         fail_rollback: bool,
+        reversible: Option<bool>,
     }
 
     impl TypedResourceHandler for FakeNetworkHandler {
@@ -891,7 +905,7 @@ mod tests {
         ) -> Result<ExecutionPlan, HandlerError> {
             Ok(ExecutionPlan {
                 summary: "configure the declared network interface".into(),
-                reversible: true,
+                reversible: self.reversible.unwrap_or(true),
                 required_host_capabilities: vec!["network.link.write".into()],
             })
         }
@@ -1088,6 +1102,30 @@ mod tests {
         assert_eq!(report.failed.len(), 1);
         assert_eq!(rollback_count.load(Ordering::Relaxed), 1);
         assert_eq!(store.snapshot().operations.operations[0].phase, OperationPhase::RolledBack);
+    }
+
+    #[tokio::test]
+    async fn irreversible_plan_never_invokes_rollback() {
+        let store = MemoryStore::default();
+        let handler = FakeNetworkHandler {
+            fail_apply: true,
+            reversible: Some(false),
+            ..FakeNetworkHandler::default()
+        };
+        let rollback_count = Arc::clone(&handler.rollback_count);
+        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired_resource()))
+            .await
+            .unwrap();
+
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(rollback_count.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
     }
 
     #[tokio::test]

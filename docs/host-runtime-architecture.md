@@ -99,7 +99,7 @@ The ReconcileEngine uses the StateStore and the typed handler registry:
 8. If apply or verification fails, request rollback authorization when the plan is reversible and the handler declares rollback support. Persist the RollingBack phase, invoke rollback against the captured pre-change state, and independently observe the restored state.
 9. Persist the terminal Committed, RolledBack, or Failed outcome.
 
-Operation IDs are deterministic for a resource kind, resource ID, desired revision, and desired-spec fingerprint. Apply and rollback receive distinct idempotency keys derived from that operation ID. A handler must make each action idempotent for the supplied key. Authorization grants are recorded with principal, policy, action, and grant time.
+Operation IDs are deterministic for a resource kind, resource ID, desired revision, and desired-spec fingerprint. Apply and rollback receive distinct idempotency keys derived from that operation ID. A handler must make each action idempotent for the supplied key. The operation record captures whether the approved plan permits rollback, the pre-change observation, and each authorization grant with principal, policy, action, and grant time. Rollback is attempted only when both the persisted plan and handler capability declare it supported.
 
 The snapshot generation increments for every persisted transition. FileStateStore writes a schema-v1 envelope; additive operation fields have serde defaults so earlier snapshots remain readable. Pre-envelope JSON snapshots are upgraded on first load. Unsupported future schemas are rejected without overwriting the state file.
 

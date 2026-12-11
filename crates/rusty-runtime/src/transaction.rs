@@ -47,6 +47,8 @@ pub struct RuntimeOperation {
     pub revision: u64,
     #[serde(default)]
     pub idempotency_key: String,
+    #[serde(default)]
+    pub rollback_allowed: bool,
     pub phase: OperationPhase,
     pub started_unix_ms: u128,
     pub detail: Option<String>,
@@ -71,6 +73,7 @@ impl RuntimeOperation {
             kind: None,
             revision,
             idempotency_key: String::new(),
+            rollback_allowed: false,
             phase: OperationPhase::Planned,
             started_unix_ms,
             detail: None,

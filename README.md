@@ -154,7 +154,7 @@ Start the service:
 cargo run --locked -p rusty-balancer -- serve
 ```
 
-The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams. Startup also inspects Linux host identity and recovers the versioned runtime state at `state/runtime.json` before binding listeners.
+The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams. Startup also inspects Linux host identity and recovers the versioned runtime state at `state/runtime.json` before binding listeners. The standalone CLI registers no mutating host handlers and uses a read-only execution authorizer; resource schemas and handler contracts do not grant host execution.
 
 In separate terminals, start the example upstreams:
 
