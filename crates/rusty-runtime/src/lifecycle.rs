@@ -194,6 +194,20 @@ impl RuntimeStatusHandle {
         self.update(|status| {
             status.handler_availability =
                 evaluate_handler_availability(&status.handler_capabilities, Some(&snapshot));
+            let handlers_unavailable = status.handler_availability.iter().any(|handler| {
+                matches!(
+                    handler.state,
+                    HandlerAvailabilityState::Unavailable | HandlerAvailabilityState::Degraded
+                )
+            });
+            if matches!(status.phase, RuntimePhase::Ready | RuntimePhase::Degraded) {
+                let recovery_failed = status.recovery.as_ref().is_some_and(|recovery| recovery.failed > 0);
+                status.phase = if handlers_unavailable || recovery_failed {
+                    RuntimePhase::Degraded
+                } else {
+                    RuntimePhase::Ready
+                };
+            }
             status.host_capabilities = Some(snapshot);
         });
     }
