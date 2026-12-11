@@ -1,7 +1,5 @@
 use crate::{
-    host::{
-        CapabilityState, HostCapabilityGate, HostExecutionContext, TargetIdentity,
-    },
+    host::{CapabilityState, HostCapabilityGate, HostExecutionContext, TargetIdentity},
     model::{
         DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
     },
@@ -192,7 +190,10 @@ impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A
         request: &AuthorizationRequest,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         let snapshot = self.gate.snapshot();
-        if matches!(request.action, OperationAction::Apply | OperationAction::Rollback) {
+        if matches!(
+            request.action,
+            OperationAction::Apply | OperationAction::Rollback
+        ) {
             let Some(target) = request.target.as_ref() else {
                 return Err(AuthorizationError::new(
                     "mutating authorization requires a target-scoped identity",
@@ -213,9 +214,9 @@ impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A
                     "target identity does not match the authorized resource",
                 ));
             }
-            target
-                .validate()
-                .map_err(|error| AuthorizationError::new(format!("invalid target identity: {error}")))?;
+            target.validate().map_err(|error| {
+                AuthorizationError::new(format!("invalid target identity: {error}"))
+            })?;
         }
         if !request.supported_platforms.is_empty()
             && !request
@@ -638,9 +639,18 @@ mod tests {
                 kernel_release: "test".into(),
                 boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
                 namespaces: vec![
-                    crate::host::NamespaceIdentity { kind: "mnt".into(), inode: 10 },
-                    crate::host::NamespaceIdentity { kind: "net".into(), inode: 11 },
-                    crate::host::NamespaceIdentity { kind: "pid".into(), inode: 12 },
+                    crate::host::NamespaceIdentity {
+                        kind: "mnt".into(),
+                        inode: 10,
+                    },
+                    crate::host::NamespaceIdentity {
+                        kind: "net".into(),
+                        inode: 11,
+                    },
+                    crate::host::NamespaceIdentity {
+                        kind: "pid".into(),
+                        inode: 12,
+                    },
                 ],
                 cgroup_membership: Some("0::/".into()),
                 observed_at_unix_ms: 1,
