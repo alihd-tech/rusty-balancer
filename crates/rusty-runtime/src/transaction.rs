@@ -37,6 +37,14 @@ pub struct OperationAuthorization {
     pub granted_unix_ms: u128,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OperationPlanRecord {
+    pub summary: String,
+    pub reversible: bool,
+    #[serde(default)]
+    pub required_host_capabilities: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeOperation {
     pub id: String,
@@ -49,6 +57,8 @@ pub struct RuntimeOperation {
     pub idempotency_key: String,
     #[serde(default)]
     pub rollback_allowed: bool,
+    #[serde(default)]
+    pub plan: Option<OperationPlanRecord>,
     pub phase: OperationPhase,
     pub started_unix_ms: u128,
     pub detail: Option<String>,
@@ -74,6 +84,7 @@ impl RuntimeOperation {
             revision,
             idempotency_key: String::new(),
             rollback_allowed: false,
+            plan: None,
             phase: OperationPhase::Planned,
             started_unix_ms,
             detail: None,

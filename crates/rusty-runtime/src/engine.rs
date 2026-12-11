@@ -285,6 +285,26 @@ impl<S: StateStore> ReconcileEngine<S> {
             }
 
             if recovering
+                && pending
+                    .as_ref()
+                    .is_some_and(|operation| operation.plan.is_none())
+            {
+                let mut operation = pending.clone().expect("pending operation was checked");
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(
+                    "interrupted operation has no persisted execution plan; explicit reconciliation is required"
+                        .into(),
+                );
+                snapshot.operations.record(operation);
+                report.failed.push((
+                    resource.id.clone(),
+                    "interrupted operation has no persisted execution plan; explicit reconciliation is required"
+                        .into(),
+                ));
+                continue;
+            }
+
+            if recovering
                 && previous_operation.as_ref().is_some_and(|operation| {
                     matches!(
                         operation.phase,
@@ -313,20 +333,31 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
 
-            let plan = match handler.plan(resource, observed.as_ref()) {
-                Ok(plan) => plan,
-                Err(error) => {
-                    let detail = format!("execution planning failed: {error}");
-                    let mut operation =
-                        failed_operation(resource, &operation_id, observed.clone(), detail.clone());
-                    operation.authorizations.push(authorization_record(
-                        observe_grant,
-                        OperationAction::Observe,
-                    ));
-                    snapshot.operations.record(operation);
-                    report.failed.push((resource.id.clone(), detail));
-                    continue;
-                }
+            let plan = match pending.as_ref().and_then(|operation| operation.plan.as_ref()) {
+                Some(plan) => ExecutionPlan {
+                    summary: plan.summary.clone(),
+                    reversible: plan.reversible,
+                    required_host_capabilities: plan.required_host_capabilities.clone(),
+                },
+                None => match handler.plan(resource, observed.as_ref()) {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        let detail = format!("execution planning failed: {error}");
+                        let mut operation = failed_operation(
+                            resource,
+                            &operation_id,
+                            observed.clone(),
+                            detail.clone(),
+                        );
+                        operation.authorizations.push(authorization_record(
+                            observe_grant,
+                            OperationAction::Observe,
+                        ));
+                        snapshot.operations.record(operation);
+                        report.failed.push((resource.id.clone(), detail));
+                        continue;
+                    }
+                },
             };
             if let Err(error) = plan.validate() {
                 let detail = format!("invalid execution plan: {error}");
@@ -379,7 +410,11 @@ impl<S: StateStore> ReconcileEngine<S> {
             };
 
             let mut operation = match previous_operation {
-                Some(previous) if !previous.phase.is_terminal() => previous,
+                Some(previous)
+                    if !previous.phase.is_terminal() && previous.plan.is_some() =>
+                {
+                    previous
+                },
                 _ => RuntimeOperation::for_resource(
                     operation_id.clone(),
                     operation_id.clone(),
@@ -389,7 +424,16 @@ impl<S: StateStore> ReconcileEngine<S> {
                     observed.clone(),
                 ),
             };
-            operation.rollback_allowed = plan.reversible;
+            if operation.phase == OperationPhase::Planned {
+                operation.rollback_allowed = plan.reversible;
+            }
+            if operation.plan.is_none() {
+                operation.plan = Some(crate::transaction::OperationPlanRecord {
+                    summary: plan.summary.clone(),
+                    reversible: plan.reversible,
+                    required_host_capabilities: plan.required_host_capabilities.clone(),
+                });
+            }
             operation.phase = OperationPhase::Authorized;
             operation.detail = Some(plan.summary.clone());
             operation.authorizations.push(authorization_record(
