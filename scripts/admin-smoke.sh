@@ -35,9 +35,15 @@ grep -q '"live":true' "$tmp/live"
 echo "checking management status contract"
 admin -f "$base/v1/status" | grep -q '"revision":1'
 admin -f "$base/v1/status" | grep -q '"host_runtime":'
-echo "checking host-runtime API and readiness"
-admin -f "$base/v1/host-runtime" | grep -q '"phase":"ready"'
-admin -f "$base/health/host-runtime" | grep -q '"phase":"ready"'
+echo "checking /v1/host-runtime"
+admin -f "$base/v1/host-runtime" >"$tmp/host-runtime"
+cat "$tmp/host-runtime"
+grep -q '"phase":"ready"' "$tmp/host-runtime"
+echo "checking /health/host-runtime"
+host_health_code="$(curl --noproxy '*' --max-time 5 -sS -o "$tmp/host-health" -w '%{http_code}' -H "Authorization: Bearer $token" "$base/health/host-runtime")"
+cat "$tmp/host-health"
+[[ "$host_health_code" == 200 ]]
+grep -q '"phase":"ready"' "$tmp/host-health"
 # Exercise the native operator CLI against the same authenticated loopback API.
 target/debug/rusty-balancer --config "$tmp/config.toml" status | grep -q 'Configuration revision: 1'
 target/debug/rusty-balancer --config "$tmp/config.toml" --json status | grep -q '"revision": 1'
