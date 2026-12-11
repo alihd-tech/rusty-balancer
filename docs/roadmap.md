@@ -17,7 +17,7 @@ The current codebase includes the following functional areas:
 | Layer 4 | Bounded TCP forwarding, exact SNI TLS passthrough, outbound PROXY protocol v1, bounded UDP sessions | Literal socket targets; no active L4 health probes or UDP failover |
 | HTTP/3 | QUIC ingress through the shared HTTPS application router | Experimental; manual certificates; no ACME, Alt-Svc automation, or QUIC certificate hot reload |
 | Operations | Graceful shutdown, Prometheus-format HTTP metrics, native CLI diagnostics and management commands, Docker Compose and systemd examples, release-check and local packaging scripts | Local archives are not signed or published automatically |
-| Host runtime | Versioned state recovery, typed resource schemas, handler registry, evidence-backed Linux capability discovery, platform-aware handler availability, fail-closed execution gating, authorization, idempotency, verification, rollback contracts, and independent readiness | Standalone CLI registers no mutating host handlers; concrete host-mutating handlers, cross-process locking, dependency ordering, and background reconciliation remain planned |
+| Host runtime | Versioned state recovery, typed resource schemas, handler registry, evidence-backed Linux capability discovery, platform-aware handler availability, fail-closed execution gating, host execution context, typed target identities, persisted target binding, immediate target revalidation, authorization, idempotency, verification, rollback contracts, and independent readiness | Standalone CLI registers no mutating host handlers; authoritative systemd invocation inspection, concrete host-mutating handlers, syscall-boundary locking, cross-process coordination, dependency ordering, and background reconciliation remain planned |
 
 The GitHub Actions workflow currently checks formatting, locked compilation, strict Clippy, workspace tests, TLS/management/transport smoke tests, HTTP/3 end-to-end behavior, RustSec advisories, and generates an LCOV workspace coverage artifact. CI coverage does not replace deployment-specific load, fault-injection, and security testing.
 
@@ -49,7 +49,7 @@ Planned work:
 
 **Goal:** close operational gaps that matter under slow, overloaded, or partially failing networks.
 
-Delivered foundation: the host-independent runtime is bootstrapped before listener activation; persisted state is recovered on startup; and host-runtime readiness is reported separately from data-plane readiness. P0.5 adds strict resource schemas, a typed capability-discoverable handler registry, explicit authorization, stable idempotency, pre-change capture, post-apply verification, and verified rollback contracts. The standalone CLI still registers no mutating handler, so these contracts do not enable host mutation by themselves.
+Delivered foundation: the host-independent runtime is bootstrapped before listener activation; persisted state is recovered on startup; and host-runtime readiness is reported separately from data-plane readiness. P0.5 adds strict resource schemas, a typed capability-discoverable handler registry, explicit authorization, stable idempotency, pre-change capture, post-apply verification, and verified rollback contracts. P0.6 adds evidence-backed host capability discovery and fail-closed gating. P0.7 adds host execution context, typed target identity, persisted target binding, and immediate pre-side-effect revalidation. The standalone CLI still registers no mutating handler, so these contracts do not enable host mutation by themselves.
 
 Planned work:
 
@@ -60,7 +60,8 @@ Planned work:
 - Continue static-file path, cache, request-smuggling, and resource-exhaustion review.
 - Implement platform-specific handlers only after each resource kind has an isolated integration suite, an explicit authorization policy, and verified rollback behavior.
 - P0.6 delivers read-only Linux host-capability evidence, per-handler availability, platform matching, fail-closed authorization, and a fresh evidence check before each reconciliation.
-- Add operation-specific target validation, cross-process state-store coordination, resource dependency ordering, and supervised drift reconciliation as separate, reviewable increments.
+- P0.7 delivers host execution context, target-scoped operation contracts, persisted target binding, Linux host/interface/process/cgroup revalidation, and fail-closed handling for legacy in-flight plans without target identity.
+- Add authoritative systemd invocation inspection, syscall-boundary resource locking, cross-process state-store coordination, resource dependency ordering, and supervised drift reconciliation as separate, reviewable increments.
 
 ### 3. Protocol and Layer 4 depth
 
