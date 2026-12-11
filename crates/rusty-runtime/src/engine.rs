@@ -193,7 +193,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 .filter(|operation| !operation.phase.is_terminal())
                 .cloned();
 
-            if recovering && pending.as_ref().is_some_and(|operation| operation.plan.is_none()) {
+            if pending.as_ref().is_some_and(|operation| operation.plan.is_none()) {
                 let mut operation = pending.clone().expect("pending operation was checked");
                 operation.phase = OperationPhase::Failed;
                 operation.detail = Some(
@@ -273,6 +273,28 @@ impl<S: StateStore> ReconcileEngine<S> {
                     continue;
                 }
             };
+
+            if let (Some(target), Some(expected_host)) =
+                (observe_target.as_ref(), observe_host_context.as_ref())
+            {
+                if let Err(detail) = self.revalidate_target(target, expected_host) {
+                    let detail = format!("target revalidation denied immediately before observation: {detail}");
+                    if let Some(mut operation) = pending.clone() {
+                        operation.phase = OperationPhase::Failed;
+                        operation.detail = Some(detail.clone());
+                        snapshot.operations.record(operation);
+                    } else {
+                        snapshot.operations.record(failed_operation(
+                            resource,
+                            &operation_id,
+                            None,
+                            detail.clone(),
+                        ));
+                    }
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
+                }
+            }
 
             let observed = match handler.observe(resource, &observe_context).await {
                 Ok(observed) => observed,
@@ -582,8 +604,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 observe_grant,
                 OperationAction::Observe,
-                None,
-                host_context.as_ref(),
+                observe_target.as_ref(),
+                observe_host_context.as_ref(),
             ));
             operation
                 .authorizations
@@ -717,6 +739,27 @@ impl<S: StateStore> ReconcileEngine<S> {
                     Some(&plan.target),
                     Some(&operation_host_context),
                 ));
+            if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context) {
+                let cause = format!("target revalidation denied immediately before verification: {detail}");
+                let before_for_rollback = operation.before.clone();
+                self.rollback_operation(
+                    RollbackRequest {
+                        handler,
+                        resource,
+                        capabilities: &capabilities,
+                        principal: &principal,
+                        operation: &mut operation,
+                        before: before_for_rollback,
+                        required_host_capabilities: required_capabilities,
+                        cause,
+                    },
+                    &mut report,
+                    &mut snapshot,
+                    &mut persisted,
+                )
+                .await?;
+                continue;
+            }
 
             let verified = handler.observe(resource, &verify_context).await;
             match verified {
@@ -1003,6 +1046,15 @@ impl<S: StateStore> ReconcileEngine<S> {
                 Some(&target),
                 Some(&operation_host_context),
             ));
+        if let Err(detail) = self.revalidate_target(&target, &operation_host_context) {
+            let detail = format!("{cause}; target revalidation denied immediately before rollback verification: {detail}");
+            operation.phase = OperationPhase::Failed;
+            operation.detail = Some(detail.clone());
+            snapshot.operations.record(operation.clone());
+            report.failed.push((resource.id.clone(), detail));
+            self.persist_if_changed(snapshot, persisted).await?;
+            return Ok(());
+        }
 
         let restored = handler.observe(resource, &observe_context).await;
         match restored {
