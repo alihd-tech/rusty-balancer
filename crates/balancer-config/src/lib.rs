@@ -547,10 +547,9 @@ mod tests {
     use super::*;
     #[test]
     fn runtime_state_file_has_a_safe_default_and_rejects_empty_paths() {
-        let config = Config::parse(
-            "listen = \"127.0.0.1:8080\"\n[[routes]]\nstatic_dir = \"public\"",
-        )
-        .unwrap();
+        let config =
+            Config::parse("listen = \"127.0.0.1:8080\"\n[[routes]]\nstatic_dir = \"public\"")
+                .unwrap();
         assert_eq!(
             config.runtime.state_file,
             PathBuf::from("state/runtime.json")

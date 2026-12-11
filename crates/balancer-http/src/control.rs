@@ -299,10 +299,9 @@ mod tests {
     }
     #[test]
     fn runtime_state_store_path_requires_process_restart() {
-        let config = Config::parse(
-            "listen = \"127.0.0.1:8080\"\n[[routes]]\nstatic_dir = \"public\"",
-        )
-        .unwrap();
+        let config =
+            Config::parse("listen = \"127.0.0.1:8080\"\n[[routes]]\nstatic_dir = \"public\"")
+                .unwrap();
         let control = Control::new(config.clone());
         let mut changed = config;
         changed.runtime.state_file = std::path::PathBuf::from("alternate/runtime.json");

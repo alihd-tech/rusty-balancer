@@ -293,8 +293,7 @@ mod tests {
         fn apply<'a>(
             &'a self,
             desired: &'a DesiredResource,
-        ) -> Pin<Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>>
-        {
+        ) -> Pin<Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>> {
             let id = desired.id.clone();
             Box::pin(async move {
                 Ok(ObservedResource {
@@ -314,7 +313,8 @@ mod tests {
     impl StateStore for MemoryStore {
         fn load<'a>(
             &'a self,
-        ) -> Pin<Box<dyn Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a>> {
+        ) -> Pin<Box<dyn Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a>>
+        {
             Box::pin(async move { Ok(self.0.lock().unwrap().clone()) })
         }
 
@@ -342,7 +342,9 @@ mod tests {
     async fn bootstraps_host_and_marks_empty_runtime_ready() {
         let runtime = RuntimeLifecycle::bootstrap(
             TestInspector,
-            TestHandler { fail_observe: false },
+            TestHandler {
+                fail_observe: false,
+            },
             MemoryStore::default(),
         )
         .await
@@ -375,13 +377,10 @@ mod tests {
             snapshot.desired.insert(desired.id.clone(), desired);
         }
 
-        let runtime = RuntimeLifecycle::bootstrap(
-            TestInspector,
-            TestHandler { fail_observe: true },
-            store,
-        )
-        .await
-        .unwrap();
+        let runtime =
+            RuntimeLifecycle::bootstrap(TestInspector, TestHandler { fail_observe: true }, store)
+                .await
+                .unwrap();
 
         let status = runtime.status().snapshot();
         assert_eq!(status.phase, RuntimePhase::Degraded);

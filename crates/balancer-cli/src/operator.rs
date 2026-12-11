@@ -592,14 +592,19 @@ fn print_status(value: &Value, json_output: bool) -> Result<()> {
             println!(
                 "Host: {} ({})",
                 platform,
-                host_runtime["host"]["kernel_release"].as_str().unwrap_or("unknown")
+                host_runtime["host"]["kernel_release"]
+                    .as_str()
+                    .unwrap_or("unknown")
             );
         }
         if let Some(recovery) = host_runtime["recovery"].as_object() {
             println!(
                 "Recovery: applied={} unchanged={} failed={}",
                 recovery.get("applied").and_then(Value::as_u64).unwrap_or(0),
-                recovery.get("unchanged").and_then(Value::as_u64).unwrap_or(0),
+                recovery
+                    .get("unchanged")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 recovery.get("failed").and_then(Value::as_u64).unwrap_or(0)
             );
         }

@@ -366,7 +366,9 @@ mod tests {
 
         let status = app.oneshot(authorized("/v1/status")).await.unwrap();
         assert_eq!(status.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(status.into_body(), 4096).await.unwrap();
+        let body = axum::body::to_bytes(status.into_body(), 4096)
+            .await
+            .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["host_runtime"]["phase"], "degraded");
     }
