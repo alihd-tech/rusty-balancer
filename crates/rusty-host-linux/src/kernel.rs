@@ -107,6 +107,16 @@ impl LinuxHost {
             }
         }
 
+        add(
+            "host.linux.namespace.net.create",
+            CapabilityState::Unknown,
+            "read-only capability inspection",
+            Some(
+                "namespace creation is not probed because a reliable probe would require a privileged or mutating operation"
+                    .into(),
+            ),
+        );
+
         let net_namespace = self.proc_root.join("self/ns/net");
         match std::fs::read_link(&net_namespace) {
             Ok(target) => add(
@@ -131,12 +141,24 @@ impl LinuxHost {
 
         match std::fs::read_dir(self.sys_root.join("class/net")) {
             Ok(entries) => {
-                let count = entries.filter_map(Result::ok).count();
+                let (count, failures) = entries.fold((0_usize, 0_usize), |(count, failures), entry| {
+                    if entry.is_ok() {
+                        (count + 1, failures)
+                    } else {
+                        (count, failures + 1)
+                    }
+                });
                 add(
                     "host.linux.network.interfaces.read",
-                    CapabilityState::Available,
+                    if failures == 0 {
+                        CapabilityState::Available
+                    } else {
+                        CapabilityState::Degraded
+                    },
                     "/sys/class/net",
-                    Some(format!("enumerated {count} network interfaces")),
+                    Some(format!(
+                        "enumerated {count} network interfaces; {failures} entries could not be read"
+                    )),
                 );
             }
             Err(error) => add(
