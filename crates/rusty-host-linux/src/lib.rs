@@ -8,4 +8,4 @@ pub mod kernel;
 pub mod namespaces;
 pub mod network;
 
-pub use kernel::{HostCapabilities, HostKernel, LinuxHost};
+pub use kernel::{HostCapabilities, LinuxHost};

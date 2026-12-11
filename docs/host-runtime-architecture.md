@@ -1,69 +1,66 @@
 # Host runtime architecture
 
-Rusty Balancer is evolving into a standalone Rust host runtime. Its networking data plane remains independently usable and does not depend on host management.
+Rusty Balancer contains an independently usable networking data plane and an emerging host-independent runtime with a read-only Linux inspection adapter. The host runtime is still foundational; this document distinguishes implemented relationships from work that remains unconnected.
 
 ## Responsibility boundaries
 
-- **rusty-runtime:** host-independent resource identity, desired/observed models, durable state snapshots, reconciliation contracts, and operation journal.
-- **rusty-host-linux:** Linux-specific host inspection and future narrowly scoped kernel mutations.
-- **balancer-* crates:** networking data plane and local management API.
-- **rusty-balancer CLI:** process entry point and operator interface.
+- **rusty-runtime:** host-independent identity contract, desired and observed resource models, reconciliation, snapshot persistence, and operation outcomes.
+- **rusty-host-linux:** Linux implementation of the runtime-owned host inspection contract, plus Linux-specific read-only inspection details.
+- **balancer-* crates:** networking data plane and its local management API.
+- **rusty-balancer CLI:** networking process entry point and operator interface. It does not yet compose the host inspection adapter with the runtime.
 
 No crate may depend on Server OS, its database, or internal APIs.
 
 ## Dependency direction
 
-```mermaid
-flowchart TB
-  CLI["rusty-balancer CLI"] --> Runtime["rusty-runtime"]
-  CLI --> Host["rusty-host-linux"]
-  CLI --> HTTP["balancer-http"]
-  Host --> Runtime
-  Runtime --> Model["Desired / observed resource model"]
-  Runtime --> Store["Durable state store"]
-  Runtime --> Reconcile["Reconciliation contracts"]
-  Host --> Kernel["Linux procfs / sysfs / cgroup interfaces"]
-```
+The host adapter depends on the runtime contract. The runtime does not depend on Linux-specific code.
 
-The runtime crate must not depend on Linux-specific crates. The Linux adapter implements runtime-defined interfaces.
+- rusty-host-linux depends on rusty-runtime to implement the host inspection contract.
+- rusty-runtime owns host-independent models, reconciliation, and state persistence.
+- rusty-host-linux owns Linux procfs and sysfs inspection.
+- rusty-balancer CLI composes the balancer-* networking application.
 
-## Phase 1: runtime core
+The HostInspector trait and HostIdentity model are defined by rusty-runtime. LinuxHost implements that interface. Linux-only capability details remain owned by rusty-host-linux. There is no dependency from the runtime back to the Linux adapter.
 
-Implemented foundation:
+## Runtime state lifecycle
 
-- Stable resource identifiers and typed resource kinds.
-- Desired and observed resource snapshots with monotonically increasing generations.
-- Atomic JSON snapshot persistence using write, fsync, rename, and parent-directory fsync.
-- Reconciliation handler contract with observe/apply/delete operations.
-- No-op detection using serialized-spec fingerprints.
-- Bounded operation journal and explicit lifecycle phases.
+The current ReconcileEngine uses the existing StateStore:
 
-The state store is a local single-writer store. Multi-process locking, schema migrations, encryption at rest, crash-recovery orchestration, and durable operation-journal persistence are not yet complete.
+1. Load the last persisted snapshot.
+2. Validate each resource revision, then upsert it into desired state. Revisions must increase monotonically per resource ID; an older revision or changed content under an existing revision is rejected.
+3. Observe the resource through its handler.
+4. Skip application when the observed state is healthy and matches the desired fingerprint.
+5. Apply missing or drifted resources and record the outcome.
+6. Persist desired state, observed state, and the bounded operation journal in one snapshot.
 
-## Phase 2: Linux host interface
+The snapshot generation increments only when the persisted snapshot changes. Older snapshots without an operation journal remain readable.
 
-Initial inspection capabilities:
+A submitted batch is **upsert-only**. Resources omitted from a batch are retained; omission does not request deletion. The handler contract currently supports observation and application only. Deletion is intentionally deferred until resource-removal semantics are defined.
 
-- Kernel release and architecture.
+The operation journal stores terminal outcomes for application attempts and observation failures. A resource already in the desired state is treated as a no-op and does not create an operation entry. The journal is persisted with the snapshot, but it is not a write-ahead log and does not provide crash recovery or a durable record of every intermediate phase. The journal retains the most recent 1,024 operations.
+
+FileStateStore is a local single-writer store. Calls through one ReconcileEngine instance are serialized; use one engine instance for a given store. Atomic replacement protects a snapshot from partial file writes, but cross-process coordination, schema migrations, encryption at rest, and recovery orchestration are not implemented.
+
+## Linux host inspection
+
+The Linux adapter currently provides read-only inspection:
+
+- Kernel release and process architecture information.
 - Network interface inventory and byte counters from procfs.
 - cgroup v2 mount and process membership inspection.
 - Per-process namespace inode inspection.
 - nftables kernel-module availability detection.
 
-These operations are read-only. They do not mutate host networking, firewall, namespaces, or cgroups.
+The runtime-owned HostInspector contract currently exposes only platform identity and kernel release. Linux-specific capability and inventory details remain in the adapter rather than leaking into the host-independent runtime.
 
-### Privilege and mutation policy
+These operations do not mutate host networking, firewall, namespaces, or cgroups.
 
-Future mutation adapters must use explicit typed plans, validate inputs, capture pre-change state, apply atomically where possible, verify observed state, and roll back on failure. Do not expose a generic command-execution API. Do not grant the networking data plane unrestricted root privileges.
+## Privilege and mutation policy
 
-The intended split is an unprivileged Rusty runtime plus a narrowly scoped privileged host helper. Its transport, authorization, capability model, and crash recovery must be designed before enabling mutations.
+Future mutation adapters must use explicit typed operations, validate inputs, capture pre-change state, apply atomically where possible, verify observed state, and roll back on failure. Do not expose a generic command-execution API. Do not grant the networking data plane unrestricted root privileges.
 
-## Reconciliation semantics
-
-A desired resource is considered converged only when the observed resource is healthy and its fingerprint matches the desired specification. Missing, unhealthy, or drifted resources are passed to the resource handler for application. Failures are reported per resource and do not silently mark the overall run successful.
-
-Deletion, dependency ordering, parallel execution, retry/backoff, leases, cross-process leader election, and automatic periodic scheduling are future increments. The initial engine intentionally does not delete resources merely because they are absent from one submitted desired-state batch.
+The transport, authorization, capability model, and recovery behaviour for privileged mutations must be designed before enabling them.
 
 ## Validation
 
-CI validates formatting, locked compilation, strict Clippy, tests, and existing networking smoke tests. Linux host inspection tests should use injected temporary procfs/sysfs fixtures; privileged integration tests must run only in isolated disposable Linux environments.
+CI validates formatting, locked compilation, strict Clippy, tests, and existing networking smoke tests. Linux host inspection tests use injected temporary procfs/sysfs fixtures. Privileged integration tests must run only in isolated disposable Linux environments.

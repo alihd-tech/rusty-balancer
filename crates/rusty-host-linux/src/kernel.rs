@@ -1,5 +1,6 @@
+use rusty_runtime::{HostIdentity, HostInspector};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{io, path::PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HostCapabilities {
@@ -9,10 +10,6 @@ pub struct HostCapabilities {
     pub network_namespace_support: bool,
     pub nftables_available: bool,
     pub interfaces: Vec<String>,
-}
-
-pub trait HostKernel: Send + Sync {
-    fn capabilities(&self) -> Result<HostCapabilities, std::io::Error>;
 }
 
 #[derive(Clone, Debug)]
@@ -34,13 +31,17 @@ impl LinuxHost {
             sys_root: sys_root.into(),
         }
     }
-}
 
-impl HostKernel for LinuxHost {
-    fn capabilities(&self) -> Result<HostCapabilities, std::io::Error> {
-        let os_release = std::fs::read_to_string(self.proc_root.join("sys/kernel/osrelease"))?
-            .trim()
-            .to_owned();
+    fn kernel_release(&self) -> Result<String, io::Error> {
+        Ok(
+            std::fs::read_to_string(self.proc_root.join("sys/kernel/osrelease"))?
+                .trim()
+                .to_owned(),
+        )
+    }
+
+    pub fn capabilities(&self) -> Result<HostCapabilities, io::Error> {
+        let os_release = self.kernel_release()?;
         let interfaces = std::fs::read_dir(self.sys_root.join("class/net"))?
             .filter_map(Result::ok)
             .filter_map(|entry| entry.file_name().into_string().ok())
@@ -54,6 +55,15 @@ impl HostKernel for LinuxHost {
             network_namespace_support: self.proc_root.join("self/ns/net").exists(),
             nftables_available: self.sys_root.join("module/nf_tables").exists(),
             interfaces,
+        })
+    }
+}
+
+impl HostInspector for LinuxHost {
+    fn inspect(&self) -> Result<HostIdentity, io::Error> {
+        Ok(HostIdentity {
+            platform: "linux".into(),
+            kernel_release: self.kernel_release()?,
         })
     }
 }
@@ -87,10 +97,12 @@ mod tests {
         .unwrap();
         fs::write(proc_root.join("self/ns/net"), "").unwrap();
 
-        let capabilities = LinuxHost::new(&proc_root, &sys_root)
-            .capabilities()
-            .unwrap();
+        let host = LinuxHost::new(&proc_root, &sys_root);
+        let identity = host.inspect().unwrap();
+        let capabilities = host.capabilities().unwrap();
 
+        assert_eq!(identity.platform, "linux");
+        assert_eq!(identity.kernel_release, "test-kernel");
         assert_eq!(capabilities.os_release, "test-kernel");
         assert!(capabilities.cgroups_v2);
         assert!(capabilities.network_namespace_support);
