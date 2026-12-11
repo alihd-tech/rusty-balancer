@@ -110,7 +110,9 @@ impl NamespaceIdentity {
             "uts",
         ];
         if !KINDS.contains(&self.kind.as_str()) || self.inode == 0 {
-            return Err("namespace identity must contain a supported kind and nonzero inode".into());
+            return Err(
+                "namespace identity must contain a supported kind and nonzero inode".into(),
+            );
         }
         Ok(())
     }
@@ -247,13 +249,19 @@ impl TargetScope {
                 namespaces,
             } => {
                 if *pid == 0 || *start_time_ticks == 0 || namespaces.is_empty() {
-                    return Err("process target requires a PID, start-time identity and namespace set".into());
+                    return Err(
+                        "process target requires a PID, start-time identity and namespace set"
+                            .into(),
+                    );
                 }
                 let mut seen = BTreeSet::new();
                 for namespace in namespaces {
                     namespace.validate()?;
                     if !seen.insert(namespace.kind.as_str()) {
-                        return Err(format!("duplicate process {} namespace identity", namespace.kind));
+                        return Err(format!(
+                            "duplicate process {} namespace identity",
+                            namespace.kind
+                        ));
                     }
                 }
                 Ok(())
@@ -274,7 +282,10 @@ impl TargetScope {
                     || *device == 0
                     || *inode == 0
                 {
-                    return Err("cgroup target requires a normalized absolute path and filesystem identity".into());
+                    return Err(
+                        "cgroup target requires a normalized absolute path and filesystem identity"
+                            .into(),
+                    );
                 }
                 Ok(())
             }
@@ -340,7 +351,8 @@ impl TargetIdentity {
             }
             other => other,
         };
-        let fingerprint = Self::calculate_fingerprint(resource_kind, &resource_id, &locator, &scope);
+        let fingerprint =
+            Self::calculate_fingerprint(resource_kind, &resource_id, &locator, &scope);
         Self {
             resource_kind,
             resource_id,
@@ -354,7 +366,10 @@ impl TargetIdentity {
         self.resource_id.validate()?;
         if self.locator.trim().is_empty()
             || self.locator.len() > 512
-            || self.locator.chars().any(|character| character.is_control() || character.is_whitespace())
+            || self
+                .locator
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
         {
             return Err("target locator must be 1..=512 printable characters".into());
         }
@@ -377,8 +392,8 @@ impl TargetIdentity {
         locator: &str,
         scope: &TargetScope,
     ) -> String {
-        let encoded = serde_json::to_vec(&(resource_kind, resource_id, locator, scope))
-            .unwrap_or_default();
+        let encoded =
+            serde_json::to_vec(&(resource_kind, resource_id, locator, scope)).unwrap_or_default();
         format!("{:x}", Sha256::digest(encoded))
     }
 }
@@ -400,7 +415,11 @@ pub struct TargetValidation {
 }
 
 impl TargetValidation {
-    pub fn verified(target: &TargetIdentity, host: &HostExecutionContext, detail: impl Into<String>) -> Self {
+    pub fn verified(
+        target: &TargetIdentity,
+        host: &HostExecutionContext,
+        detail: impl Into<String>,
+    ) -> Self {
         Self {
             state: TargetValidationState::Verified,
             target_fingerprint: target.fingerprint.clone(),
@@ -409,7 +428,11 @@ impl TargetValidation {
         }
     }
 
-    pub fn mismatch(target: &TargetIdentity, host: &HostExecutionContext, detail: impl Into<String>) -> Self {
+    pub fn mismatch(
+        target: &TargetIdentity,
+        host: &HostExecutionContext,
+        detail: impl Into<String>,
+    ) -> Self {
         Self {
             state: TargetValidationState::Mismatch,
             target_fingerprint: target.fingerprint.clone(),
@@ -418,7 +441,11 @@ impl TargetValidation {
         }
     }
 
-    pub fn unknown(target: &TargetIdentity, host: &HostExecutionContext, detail: impl Into<String>) -> Self {
+    pub fn unknown(
+        target: &TargetIdentity,
+        host: &HostExecutionContext,
+        detail: impl Into<String>,
+    ) -> Self {
         Self {
             state: TargetValidationState::Unknown,
             target_fingerprint: target.fingerprint.clone(),
@@ -498,9 +525,18 @@ mod tests {
             kernel_release: "test-kernel".into(),
             boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
             namespaces: vec![
-                NamespaceIdentity { kind: "mnt".into(), inode: 10 },
-                NamespaceIdentity { kind: "net".into(), inode: 11 },
-                NamespaceIdentity { kind: "pid".into(), inode: 12 },
+                NamespaceIdentity {
+                    kind: "mnt".into(),
+                    inode: 10,
+                },
+                NamespaceIdentity {
+                    kind: "net".into(),
+                    inode: 11,
+                },
+                NamespaceIdentity {
+                    kind: "pid".into(),
+                    inode: 12,
+                },
             ],
             cgroup_membership: Some("0::/".into()),
             observed_at_unix_ms: 1,
@@ -551,7 +587,10 @@ mod tests {
         assert!(TargetScope::Process {
             pid: 0,
             start_time_ticks: 1,
-            namespaces: vec![NamespaceIdentity { kind: "pid".into(), inode: 1 }],
+            namespaces: vec![NamespaceIdentity {
+                kind: "pid".into(),
+                inode: 1,
+            }],
         }
         .validate()
         .is_err());
