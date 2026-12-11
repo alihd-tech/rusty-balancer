@@ -15,15 +15,10 @@ No crate may depend on Server OS, its database, or internal APIs.
 
 The host adapter depends on the runtime contract. The runtime does not depend on Linux-specific code.
 
-\`\`\`mermaid
-flowchart TB
-  Host["rusty-host-linux"] --> Contract["rusty-runtime host contract"]
-  Runtime["rusty-runtime"] --> Model["Desired / observed models"]
-  Runtime --> Store["State store"]
-  Runtime --> Reconcile["Reconciliation engine"]
-  Host --> Linux["Linux procfs / sysfs inspection"]
-  CLI["rusty-balancer CLI"] --> Network["balancer-* networking application"]
-\`\`\`
+- rusty-host-linux → rusty-runtime
+- rusty-runtime → host-independent models, reconciliation, and state persistence
+- rusty-host-linux → Linux procfs and sysfs inspection
+- rusty-balancer CLI → balancer-* networking application
 
 The HostInspector trait and HostIdentity model are defined by rusty-runtime. LinuxHost implements that interface. Linux-only capability details remain owned by rusty-host-linux. There is no dependency from the runtime back to the Linux adapter.
 
