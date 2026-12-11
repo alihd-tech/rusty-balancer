@@ -980,7 +980,7 @@ mod tests {
                 can_apply: true,
                 can_rollback: true,
                 supported_platforms: vec!["linux".into()],
-                required_host_capabilities: vec!["network.interface.configure".into()],
+                required_host_capabilities: vec!["host.linux.network.interfaces.read".into()],
             }
         }
 
@@ -1001,7 +1001,7 @@ mod tests {
             Ok(ExecutionPlan {
                 summary: "configure the declared network interface".into(),
                 reversible: self.reversible.unwrap_or(true),
-                required_host_capabilities: vec!["network.link.write".into()],
+                required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
             })
         }
 
