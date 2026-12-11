@@ -1,10 +1,10 @@
 use crate::{
     handler::{
         AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionAuthorizer,
-        ExecutionPlan, ExecutionPrincipal, HandlerError, OperationContext,
-        ResourceHandlerCapabilities, ResourceHandlerRegistry,
+        ExecutionPlan, ExecutionPrincipal, OperationContext, ResourceHandlerCapabilities,
+        ResourceHandlerRegistry,
     },
-    model::{DesiredResource, ObservedResource, ResourceId, ResourceKind, RuntimeSnapshot},
+    model::{DesiredResource, ObservedResource, ResourceId, RuntimeSnapshot},
     store::{StateStore, StoreError},
     transaction::{OperationAction, OperationAuthorization, OperationPhase, RuntimeOperation},
 };
@@ -900,7 +900,8 @@ mod tests {
     use super::*;
     use crate::{
         handler::{
-            HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerRegistry, TypedResourceHandler,
+            HandlerError, HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerRegistry,
+            TypedResourceHandler,
         },
         model::{
             NetworkSpec, ResourceKind, ResourceSpecType, RuntimeSnapshot, TypedDesiredResource,
