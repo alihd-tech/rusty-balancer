@@ -42,11 +42,19 @@ grep -q '"phase":"ready"' "$tmp/host-runtime"
 echo "checking /health/host-runtime"
 host_health_code="$(curl --noproxy '*' --max-time 5 -sS -o "$tmp/host-health" -w '%{http_code}' -H "Authorization: Bearer $token" "$base/health/host-runtime")"
 cat "$tmp/host-health"
+echo "host-runtime health HTTP status: $host_health_code"
 [[ "$host_health_code" == 200 ]]
 grep -q '"phase":"ready"' "$tmp/host-health"
+echo "host-runtime readiness check passed"
 # Exercise the native operator CLI against the same authenticated loopback API.
-target/debug/rusty-balancer --config "$tmp/config.toml" status | grep -q 'Configuration revision: 1'
-target/debug/rusty-balancer --config "$tmp/config.toml" --json status | grep -q '"revision": 1'
+echo "checking native operator status"
+status_output="$(target/debug/rusty-balancer --config "$tmp/config.toml" status)"
+printf '%s\n' "$status_output"
+grep -q 'Configuration revision: 1' <<<"$status_output"
+echo "checking native operator JSON status"
+json_status="$(target/debug/rusty-balancer --config "$tmp/config.toml" --json status)"
+printf '%s\n' "$json_status"
+grep -q '"revision": 1' <<<"$json_status"
 target/debug/rusty-balancer --config "$tmp/config.toml" doctor | grep -q 'Runtime readiness: ready'
 target/debug/rusty-balancer --config "$tmp/config.toml" routes list | grep -q 'destination=static'
 target/debug/rusty-balancer --config "$tmp/config.toml" upstreams health | grep -q 'Upstream health'
