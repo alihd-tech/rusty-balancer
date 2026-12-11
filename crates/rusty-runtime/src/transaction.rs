@@ -12,7 +12,7 @@ pub enum OperationPhase {
     Failed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeOperation {
     pub id: String,
     pub revision: u64,
@@ -38,7 +38,7 @@ impl RuntimeOperation {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperationJournal {
     pub operations: Vec<RuntimeOperation>,
 }

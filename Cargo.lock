@@ -1822,6 +1822,7 @@ dependencies = [
 name = "rusty-host-linux"
 version = "1.1.0"
 dependencies = [
+ "rusty-runtime",
  "serde",
  "serde_json",
  "tokio",

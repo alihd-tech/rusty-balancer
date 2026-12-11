@@ -11,6 +11,7 @@ pub enum StoreError {
     Io(io::Error),
     Decode(serde_json::Error),
     InvalidPath,
+    GenerationExhausted,
 }
 
 impl std::fmt::Display for StoreError {
@@ -19,6 +20,7 @@ impl std::fmt::Display for StoreError {
             Self::Io(error) => write!(f, "state store I/O: {error}"),
             Self::Decode(error) => write!(f, "state store decode: {error}"),
             Self::InvalidPath => write!(f, "state path must name a file"),
+            Self::GenerationExhausted => write!(f, "runtime snapshot generation exhausted"),
         }
     }
 }

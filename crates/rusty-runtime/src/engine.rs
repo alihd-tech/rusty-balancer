@@ -1,6 +1,14 @@
-use crate::model::{DesiredResource, ObservedResource, ResourceId};
-use std::future::Future;
-use std::pin::Pin;
+use crate::{
+    model::{DesiredResource, ObservedResource, ResourceId},
+    store::{StateStore, StoreError},
+    transaction::{OperationPhase, RuntimeOperation},
+};
+use std::{
+    collections::HashSet,
+    future::Future,
+    pin::Pin,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub trait ResourceHandler: Send + Sync {
     fn observe<'a>(
@@ -12,11 +20,6 @@ pub trait ResourceHandler: Send + Sync {
         &'a self,
         desired: &'a DesiredResource,
     ) -> Pin<Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>>;
-
-    fn delete<'a>(
-        &'a self,
-        id: &'a ResourceId,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -26,39 +29,119 @@ pub struct ReconcileReport {
     pub failed: Vec<(ResourceId, String)>,
 }
 
-pub struct ReconcileEngine<H> {
+pub struct ReconcileEngine<H, S> {
     handler: H,
+    store: S,
 }
 
-impl<H: ResourceHandler> ReconcileEngine<H> {
-    pub fn new(handler: H) -> Self {
-        Self { handler }
+impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
+    pub fn new(handler: H, store: S) -> Self {
+        Self { handler, store }
     }
 
-    pub async fn reconcile(&self, desired: &[DesiredResource]) -> ReconcileReport {
+    /// Reconcile an upsert batch and persist its resulting state.
+    ///
+    /// Resources omitted from a batch are retained. Removal semantics are
+    /// intentionally deferred until desired-state deletion is defined.
+    pub async fn reconcile(
+        &self,
+        desired: &[DesiredResource],
+    ) -> Result<ReconcileReport, StoreError> {
+        let mut snapshot = self.store.load().await?;
+        let original = snapshot.clone();
         let mut report = ReconcileReport::default();
+        let mut seen = HashSet::new();
 
         for resource in desired {
-            match self.handler.observe(resource).await {
-                Ok(Some(observed)) if is_converged(resource, &observed) => {
-                    report.unchanged += 1;
-                }
-                Ok(_) => match self.handler.apply(resource).await {
-                    Ok(observed) if is_converged(resource, &observed) => {
-                        report.applied += 1;
-                    }
-                    Ok(_) => report.failed.push((
-                        resource.id.clone(),
-                        "resource handler returned an unhealthy or mismatched state".into(),
-                    )),
-                    Err(error) => report.failed.push((resource.id.clone(), error)),
-                },
-                Err(error) => report.failed.push((resource.id.clone(), error)),
+            if !seen.insert(resource.id.clone()) {
+                report.failed.push((
+                    resource.id.clone(),
+                    "duplicate resource ID in reconciliation batch".into(),
+                ));
+                continue;
             }
+
+            snapshot
+                .desired
+                .insert(resource.id.clone(), resource.clone());
+
+            let mut operation =
+                RuntimeOperation::new(operation_id(resource), resource.revision);
+
+            let observed = match self.handler.observe(resource).await {
+                Ok(observed) => observed,
+                Err(error) => {
+                    operation.phase = OperationPhase::Failed;
+                    operation.detail = Some(format!("observe failed: {error}"));
+                    report
+                        .failed
+                        .push((resource.id.clone(), format!("observe failed: {error}")));
+                    snapshot.operations.record(operation);
+                    continue;
+                }
+            };
+
+            match observed {
+                Some(observed) => {
+                    snapshot
+                        .observed
+                        .insert(resource.id.clone(), observed.clone());
+                    if is_converged(resource, &observed) {
+                        report.unchanged += 1;
+                        continue;
+                    }
+                }
+                None => {
+                    snapshot.observed.remove(&resource.id);
+                }
+            }
+
+            operation.phase = OperationPhase::Applying;
+            match self.handler.apply(resource).await {
+                Ok(observed) => {
+                    snapshot
+                        .observed
+                        .insert(resource.id.clone(), observed.clone());
+                    if is_converged(resource, &observed) {
+                        report.applied += 1;
+                        operation.phase = OperationPhase::Committed;
+                    } else {
+                        let error =
+                            "resource handler returned an unhealthy or mismatched state".to_owned();
+                        report.failed.push((resource.id.clone(), error.clone()));
+                        operation.phase = OperationPhase::Failed;
+                        operation.detail = Some(error);
+                    }
+                }
+                Err(error) => {
+                    report.failed.push((resource.id.clone(), error.clone()));
+                    operation.phase = OperationPhase::Failed;
+                    operation.detail = Some(error);
+                }
+            }
+
+            snapshot.operations.record(operation);
         }
 
-        report
+        if snapshot != original {
+            snapshot.generation = snapshot
+                .generation
+                .checked_add(1)
+                .ok_or(StoreError::GenerationExhausted)?;
+            self.store.save(&snapshot).await?;
+        }
+
+        Ok(report)
     }
+}
+
+fn operation_id(resource: &DesiredResource) -> String {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+
+    format!("{}:{}:{nonce}", resource.id.0, resource.revision)
 }
 
 fn is_converged(desired: &DesiredResource, observed: &ObservedResource) -> bool {
@@ -80,53 +163,187 @@ pub fn fingerprint(value: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ResourceKind;
+    use crate::{
+        model::{ResourceKind, RuntimeSnapshot},
+        store::StoreError,
+        transaction::OperationPhase,
+    };
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        },
+    };
 
-    struct Fake;
+    #[derive(Clone, Default)]
+    struct MemoryStore(Arc<Mutex<RuntimeSnapshot>>);
 
-    impl ResourceHandler for Fake {
+    impl StateStore for MemoryStore {
+        fn load<'a>(
+            &'a self,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a,
+            >,
+        > {
+            Box::pin(async move { Ok(self.0.lock().unwrap().clone()) })
+        }
+
+        fn save<'a>(
+            &'a self,
+            snapshot: &'a RuntimeSnapshot,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+            Box::pin(async move {
+                *self.0.lock().unwrap() = snapshot.clone();
+                Ok(())
+            })
+        }
+    }
+
+    impl MemoryStore {
+        fn snapshot(&self) -> RuntimeSnapshot {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeHandler {
+        observed: Arc<Mutex<BTreeMap<ResourceId, ObservedResource>>>,
+        apply_count: Arc<AtomicUsize>,
+        fail_apply: bool,
+    }
+
+    impl ResourceHandler for FakeHandler {
         fn observe<'a>(
             &'a self,
-            _: &'a DesiredResource,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>
-        {
-            Box::pin(async { Ok(None) })
+            desired: &'a DesiredResource,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a,
+            >,
+        > {
+            let observed = self.observed.lock().unwrap().get(&desired.id).cloned();
+            Box::pin(async move { Ok(observed) })
         }
 
         fn apply<'a>(
             &'a self,
             desired: &'a DesiredResource,
-        ) -> Pin<Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>> {
+        ) -> Pin<
+            Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>,
+        > {
+            let observed_store = Arc::clone(&self.observed);
+            let apply_count = Arc::clone(&self.apply_count);
+            let fail_apply = self.fail_apply;
+
             Box::pin(async move {
-                Ok(ObservedResource {
+                apply_count.fetch_add(1, Ordering::Relaxed);
+                if fail_apply {
+                    return Err("apply failed".into());
+                }
+
+                let observed = ObservedResource {
                     id: desired.id.clone(),
                     kind: desired.kind.clone(),
                     fingerprint: fingerprint(&desired.spec),
                     healthy: true,
                     attributes: Default::default(),
-                })
+                };
+                observed_store
+                    .lock()
+                    .unwrap()
+                    .insert(desired.id.clone(), observed.clone());
+                Ok(observed)
             })
-        }
-
-        fn delete<'a>(
-            &'a self,
-            _: &'a ResourceId,
-        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-            Box::pin(async { Ok(()) })
         }
     }
 
-    #[tokio::test]
-    async fn applies_missing_resource() {
-        let desired = DesiredResource {
+    fn desired_resource() -> DesiredResource {
+        DesiredResource {
             id: ResourceId("network:edge".into()),
             kind: ResourceKind::Network,
             revision: 1,
             spec: serde_json::json!({"cidr": "10.0.0.0/24"}),
+        }
+    }
+
+    #[tokio::test]
+    async fn applies_and_persists_missing_resource_then_detects_noop() {
+        let store = MemoryStore::default();
+        let handler = FakeHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(handler, store.clone());
+        let desired = desired_resource();
+
+        let first = engine.reconcile(std::slice::from_ref(&desired)).await.unwrap();
+
+        assert_eq!(first.applied, 1);
+        assert!(first.failed.is_empty());
+
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.generation, 1);
+        assert_eq!(snapshot.desired.get(&desired.id), Some(&desired));
+        assert!(snapshot.observed.contains_key(&desired.id));
+        assert_eq!(snapshot.operations.operations.len(), 1);
+        assert_eq!(
+            snapshot.operations.operations[0].phase,
+            OperationPhase::Committed
+        );
+
+        let second = engine.reconcile(&[desired]).await.unwrap();
+
+        assert_eq!(second.unchanged, 1);
+        assert_eq!(second.applied, 0);
+        assert!(second.failed.is_empty());
+        assert_eq!(store.snapshot().generation, 1);
+        assert_eq!(store.snapshot().operations.operations.len(), 1);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn persists_failed_apply_outcome() {
+        let store = MemoryStore::default();
+        let handler = FakeHandler {
+            fail_apply: true,
+            ..FakeHandler::default()
         };
-        let report = ReconcileEngine::new(Fake).reconcile(&[desired]).await;
+        let engine = ReconcileEngine::new(handler, store.clone());
+
+        let report = engine.reconcile(&[desired_resource()]).await.unwrap();
+
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].1, "apply failed");
+
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.generation, 1);
+        assert_eq!(snapshot.operations.operations.len(), 1);
+        assert_eq!(
+            snapshot.operations.operations[0].phase,
+            OperationPhase::Failed
+        );
+        assert_eq!(
+            snapshot.operations.operations[0].detail.as_deref(),
+            Some("apply failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_duplicate_resource_ids_in_one_batch() {
+        let store = MemoryStore::default();
+        let handler = FakeHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(handler, store.clone());
+        let desired = desired_resource();
+
+        let report = engine
+            .reconcile(&[desired.clone(), desired])
+            .await
+            .unwrap();
 
         assert_eq!(report.applied, 1);
-        assert!(report.failed.is_empty());
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
+        assert_eq!(store.snapshot().generation, 1);
     }
 }
