@@ -1,4 +1,5 @@
 use crate::model::RuntimeSnapshot;
+use serde::{Deserialize, Serialize};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -6,12 +7,21 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
+const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct PersistedSnapshot {
+    schema_version: u32,
+    snapshot: RuntimeSnapshot,
+}
+
 #[derive(Debug)]
 pub enum StoreError {
     Io(io::Error),
     Decode(serde_json::Error),
     InvalidPath,
     GenerationExhausted,
+    UnsupportedSchemaVersion { found: u32, supported: u32 },
 }
 
 impl std::fmt::Display for StoreError {
@@ -21,6 +31,10 @@ impl std::fmt::Display for StoreError {
             Self::Decode(error) => write!(f, "state store decode: {error}"),
             Self::InvalidPath => write!(f, "state path must name a file"),
             Self::GenerationExhausted => write!(f, "runtime snapshot generation exhausted"),
+            Self::UnsupportedSchemaVersion { found, supported } => write!(
+                f,
+                "unsupported runtime snapshot schema version {found}; this binary supports up to {supported}"
+            ),
         }
     }
 }
@@ -77,7 +91,33 @@ impl StateStore for FileStateStore {
     {
         Box::pin(async move {
             match tokio::fs::read(&self.path).await {
-                Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+                Ok(bytes) => {
+                    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    let is_versioned = value.get("schema_version").is_some();
+
+                    if is_versioned {
+                        let persisted: PersistedSnapshot = serde_json::from_value(value)?;
+                        match persisted.schema_version {
+                            0 => {
+                                // Version zero used the same snapshot payload but had no
+                                // envelope. Rewrite it atomically in the current format.
+                                self.save(&persisted.snapshot).await?;
+                                Ok(persisted.snapshot)
+                            }
+                            CURRENT_SCHEMA_VERSION => Ok(persisted.snapshot),
+                            found => Err(StoreError::UnsupportedSchemaVersion {
+                                found,
+                                supported: CURRENT_SCHEMA_VERSION,
+                            }),
+                        }
+                    } else {
+                        // Backward compatibility: snapshots written before schema
+                        // envelopes were introduced are upgraded on first load.
+                        let snapshot: RuntimeSnapshot = serde_json::from_value(value)?;
+                        self.save(&snapshot).await?;
+                        Ok(snapshot)
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     Ok(RuntimeSnapshot::default())
                 }
@@ -111,7 +151,11 @@ impl StateStore for FileStateStore {
                 parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
 
             let result = async {
-                let bytes = serde_json::to_vec_pretty(snapshot)?;
+                let persisted = PersistedSnapshot {
+                    schema_version: CURRENT_SCHEMA_VERSION,
+                    snapshot: snapshot.clone(),
+                };
+                let bytes = serde_json::to_vec_pretty(&persisted)?;
                 let mut file = tokio::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -169,6 +213,106 @@ mod tests {
 
         store.save(&snapshot).await.unwrap();
         assert_eq!(store.load().await.unwrap(), snapshot);
+
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upgrades_legacy_unversioned_snapshot_on_load() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "rusty-legacy-state-store-{}-{nonce}",
+            std::process::id()
+        ));
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let path = directory.join("state.json");
+        tokio::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "generation": 4,
+                "desired": {
+                    "service:web": {
+                        "id": "service:web",
+                        "kind": "service",
+                        "revision": 4,
+                        "spec": {"command": "web"}
+                    }
+                },
+                "observed": {},
+                "operations": {
+                    "operations": [{
+                        "id": "operation-4",
+                        "revision": 4,
+                        "phase": "committed",
+                        "started_unix_ms": 4000,
+                        "detail": null
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let store = FileStateStore::new(&path).unwrap();
+        let snapshot = store.load().await.unwrap();
+
+        assert_eq!(snapshot.generation, 4);
+        assert_eq!(snapshot.desired.len(), 1);
+        assert_eq!(snapshot.operations.operations.len(), 1);
+        assert_eq!(snapshot.operations.operations[0].id, "operation-4");
+
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+        assert_eq!(persisted["schema_version"], CURRENT_SCHEMA_VERSION);
+        assert_eq!(persisted["snapshot"]["generation"], 4);
+
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_a_snapshot_from_a_newer_schema() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "rusty-future-state-store-{}-{nonce}",
+            std::process::id()
+        ));
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let path = directory.join("state.json");
+        tokio::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": CURRENT_SCHEMA_VERSION + 1,
+                "snapshot": {
+                    "generation": 0,
+                    "desired": {},
+                    "observed": {},
+                    "operations": {"operations": []}
+                }
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let original = tokio::fs::read(&path).await.unwrap();
+        let store = FileStateStore::new(&path).unwrap();
+        let error = store.load().await.unwrap_err();
+
+        assert!(matches!(
+            error,
+            StoreError::UnsupportedSchemaVersion {
+                found,
+                supported: CURRENT_SCHEMA_VERSION
+            } if found == CURRENT_SCHEMA_VERSION + 1
+        ));
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), original);
 
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }

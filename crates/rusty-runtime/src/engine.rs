@@ -1,5 +1,5 @@
 use crate::{
-    model::{DesiredResource, ObservedResource, ResourceId},
+    model::{DesiredResource, ObservedResource, ResourceId, RuntimeSnapshot},
     store::{StateStore, StoreError},
     transaction::{OperationPhase, RuntimeOperation},
 };
@@ -16,6 +16,11 @@ pub trait ResourceHandler: Send + Sync {
         desired: &'a DesiredResource,
     ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>;
 
+    /// Apply the desired state for this resource.
+    ///
+    /// Implementations must be idempotent for the same resource ID and revision.
+    /// Recovery may repeat an apply after a process interruption between the
+    /// external side effect and persistence of the resulting snapshot.
     fn apply<'a>(
         &'a self,
         desired: &'a DesiredResource,
@@ -53,7 +58,27 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
         desired: &[DesiredResource],
     ) -> Result<ReconcileReport, StoreError> {
         let _guard = self.reconcile_lock.lock().await;
-        let mut snapshot = self.store.load().await?;
+        let snapshot = self.store.load().await?;
+        self.reconcile_locked(snapshot, desired).await
+    }
+
+    /// Re-observe and reconcile every persisted desired resource.
+    ///
+    /// Call this after constructing the engine during process startup. It
+    /// reapplies missing or drifted resources and leaves converged resources
+    /// untouched. Resource handlers must make apply idempotent.
+    pub async fn recover(&self) -> Result<ReconcileReport, StoreError> {
+        let _guard = self.reconcile_lock.lock().await;
+        let snapshot = self.store.load().await?;
+        let desired = snapshot.desired.values().cloned().collect::<Vec<_>>();
+        self.reconcile_locked(snapshot, &desired).await
+    }
+
+    async fn reconcile_locked(
+        &self,
+        mut snapshot: RuntimeSnapshot,
+        desired: &[DesiredResource],
+    ) -> Result<ReconcileReport, StoreError> {
         let original = snapshot.clone();
         let mut report = ReconcileReport::default();
         let mut seen = HashSet::new();
@@ -338,6 +363,90 @@ mod tests {
             revision: 1,
             spec: serde_json::json!({"cidr": "10.0.0.0/24"}),
         }
+    }
+
+    #[tokio::test]
+    async fn recovers_persisted_desired_state_after_engine_restart() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let mut persisted = store.snapshot();
+        persisted.generation = 6;
+        persisted
+            .desired
+            .insert(desired.id.clone(), desired.clone());
+        store.save(&persisted).await.unwrap();
+
+        // A fresh handler represents a fresh process: no in-memory observation survives.
+        let handler = FakeHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(handler, store.clone());
+
+        let report = engine.recover().await.unwrap();
+
+        assert_eq!(report.applied, 1);
+        assert_eq!(report.unchanged, 0);
+        assert!(report.failed.is_empty());
+        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
+
+        let recovered = store.snapshot();
+        assert_eq!(recovered.generation, 7);
+        assert_eq!(recovered.desired.get(&desired.id), Some(&desired));
+        let expected_fingerprint = fingerprint(&desired.spec);
+        assert_eq!(
+            recovered
+                .observed
+                .get(&desired.id)
+                .map(|state| state.fingerprint.as_str()),
+            Some(expected_fingerprint.as_str())
+        );
+        assert_eq!(
+            recovered
+                .operations
+                .operations
+                .last()
+                .map(|operation| &operation.phase),
+            Some(&OperationPhase::Committed)
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_is_a_noop_for_already_converged_resources() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let observed = ObservedResource {
+            id: desired.id.clone(),
+            kind: desired.kind.clone(),
+            fingerprint: fingerprint(&desired.spec),
+            healthy: true,
+            attributes: Default::default(),
+        };
+        let mut persisted = store.snapshot();
+        persisted.generation = 12;
+        persisted
+            .desired
+            .insert(desired.id.clone(), desired.clone());
+        persisted
+            .observed
+            .insert(desired.id.clone(), observed.clone());
+        store.save(&persisted).await.unwrap();
+
+        let handler = FakeHandler::default();
+        handler
+            .observed
+            .lock()
+            .unwrap()
+            .insert(desired.id.clone(), observed);
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(handler, store.clone());
+
+        let report = engine.recover().await.unwrap();
+
+        assert_eq!(report.unchanged, 1);
+        assert_eq!(report.applied, 0);
+        assert!(report.failed.is_empty());
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(store.snapshot().generation, 12);
+        assert!(store.snapshot().operations.operations.is_empty());
     }
 
     #[tokio::test]
