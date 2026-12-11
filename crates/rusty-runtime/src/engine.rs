@@ -1250,7 +1250,9 @@ mod tests {
             let fail_apply = self.fail_apply;
             let mismatch_after_apply = self.mismatch_after_apply;
             Box::pin(async move {
-                assert!(context.idempotency_key.ends_with(":apply"));
+                assert!(context.idempotency_key.contains(":apply:"));
+                assert!(context.target.is_some());
+                assert!(context.host_context.as_ref().is_some_and(HostExecutionContext::is_complete));
                 apply_count.fetch_add(1, Ordering::Relaxed);
                 if fail_apply {
                     return Err(HandlerError::new("injected apply failure"));
@@ -1305,18 +1307,7 @@ mod tests {
         }
 
         fn inspect_execution_context(&self) -> Result<HostExecutionContext, std::io::Error> {
-            Ok(HostExecutionContext {
-                platform: "linux".into(),
-                kernel_release: "test-kernel".into(),
-                boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
-                namespaces: vec![
-                    NamespaceIdentity { kind: "mnt".into(), inode: 10 },
-                    NamespaceIdentity { kind: "net".into(), inode: 11 },
-                    NamespaceIdentity { kind: "pid".into(), inode: 12 },
-                ],
-                cgroup_membership: Some("0::/".into()),
-                observed_at_unix_ms: 1,
-            })
+            Ok(test_host_context())
         }
 
         fn revalidate_target(
@@ -1346,6 +1337,68 @@ mod tests {
             store,
             Arc::new(TestHostInspector),
         )
+    }
+
+    fn test_host_context() -> HostExecutionContext {
+        HostExecutionContext {
+            platform: "linux".into(),
+            kernel_release: "test-kernel".into(),
+            boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
+            namespaces: vec![
+                NamespaceIdentity { kind: "mnt".into(), inode: 10 },
+                NamespaceIdentity { kind: "net".into(), inode: 11 },
+                NamespaceIdentity { kind: "pid".into(), inode: 12 },
+            ],
+            cgroup_membership: Some("0::/".into()),
+            observed_at_unix_ms: 1,
+        }
+    }
+
+    struct FlippingTargetInspector {
+        calls: Arc<AtomicUsize>,
+        mismatch_on_call: usize,
+    }
+
+    impl HostInspector for FlippingTargetInspector {
+        fn inspect(&self) -> Result<crate::host::HostIdentity, std::io::Error> {
+            Ok(crate::host::HostIdentity {
+                platform: "linux".into(),
+                kernel_release: "test-kernel".into(),
+            })
+        }
+
+        fn inspect_execution_context(&self) -> Result<HostExecutionContext, std::io::Error> {
+            Ok(test_host_context())
+        }
+
+        fn revalidate_target(
+            &self,
+            target: &TargetIdentity,
+            expected_host: &HostExecutionContext,
+        ) -> TargetValidation {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == self.mismatch_on_call {
+                TargetValidation::mismatch(
+                    target,
+                    expected_host,
+                    "simulated target identity changed between authorization and execution",
+                )
+            } else {
+                TargetValidation::verified(target, expected_host, "test target remains stable")
+            }
+        }
+    }
+
+    fn test_engine_with_inspector<A>(
+        handlers: ResourceHandlerRegistry,
+        authorizer: A,
+        store: MemoryStore,
+        inspector: Arc<dyn HostInspector>,
+    ) -> ReconcileEngine<MemoryStore>
+    where
+        A: ExecutionAuthorizer + 'static,
+    {
+        ReconcileEngine::with_host_inspector(handlers, authorizer, store, inspector)
     }
 
     #[derive(Clone, Copy)]
@@ -1414,6 +1467,39 @@ mod tests {
         );
         assert!(snapshot.operations.operations[0].after.is_some());
         assert_eq!(snapshot.operations.operations[0].authorizations.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn revalidates_target_again_immediately_before_apply() {
+        let store = MemoryStore::default();
+        let handler = FakeNetworkHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let inspector = Arc::new(FlippingTargetInspector {
+            calls: Arc::clone(&calls),
+            mismatch_on_call: 2,
+        });
+        let engine = test_engine_with_inspector(
+            registry(handler),
+            AllowAllAuthorizer,
+            store.clone(),
+            inspector,
+        );
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired_resource()))
+            .await
+            .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("immediately before apply"));
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
     }
 
     #[tokio::test]
@@ -1594,6 +1680,48 @@ mod tests {
         assert_eq!(
             store.snapshot().operations.operations[0].phase,
             OperationPhase::Committed
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_interrupted_plan_without_target_identity_fails_closed() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let operation_id = operation_id(&desired);
+        let mut pending = RuntimeOperation::for_resource(
+            operation_id.clone(),
+            operation_id,
+            desired.id.clone(),
+            desired.kind,
+            desired.revision,
+            None,
+        );
+        pending.phase = OperationPhase::Applying;
+        pending.plan = Some(crate::transaction::OperationPlanRecord {
+            summary: "legacy plan without a target".into(),
+            reversible: true,
+            required_host_capabilities: Vec::new(),
+            target: None,
+            host_context: None,
+        });
+        let mut snapshot = RuntimeSnapshot::default();
+        snapshot.desired.insert(desired.id.clone(), desired.clone());
+        snapshot.operations.record(pending);
+        store.seed(snapshot).await;
+
+        let handler = FakeNetworkHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
+
+        let report = engine.recover().await.unwrap();
+
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("target-scoped identity"));
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
         );
     }
 
