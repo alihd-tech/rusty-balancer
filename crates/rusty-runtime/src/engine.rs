@@ -1212,9 +1212,13 @@ fn operation_context(
         .as_ref()
         .map(|value| format!(":{}", value.fingerprint))
         .unwrap_or_default();
+    let host_suffix = host_context
+        .as_ref()
+        .map(|value| format!(":{}", value.fingerprint()))
+        .unwrap_or_default();
     OperationContext {
         operation_id: operation_id.to_owned(),
-        idempotency_key: format!("{operation_id}:{action_key}{target_suffix}"),
+        idempotency_key: format!("{operation_id}:{action_key}{target_suffix}{host_suffix}"),
         action,
         principal: principal.clone(),
         resource_id: resource.id.clone(),
