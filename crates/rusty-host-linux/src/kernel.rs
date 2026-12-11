@@ -1,11 +1,14 @@
 use rusty_runtime::{
-    CapabilityState, HostCapabilityEvidence, HostCapabilitySnapshot, HostIdentity, HostInspector,
+    CapabilityState, HostCapabilityEvidence, HostCapabilitySnapshot, HostExecutionContext,
+    HostIdentity, HostInspector, NamespaceIdentity, TargetIdentity, TargetScope,
+    TargetValidation,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     io,
-    path::PathBuf,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -322,6 +325,191 @@ impl HostInspector for LinuxHost {
     fn inspect_capabilities(&self, identity: &HostIdentity) -> HostCapabilitySnapshot {
         self.capability_snapshot(identity)
     }
+
+    fn inspect_execution_context(&self) -> Result<HostExecutionContext, io::Error> {
+        let kernel_release = self.kernel_release()?;
+        let boot_id = std::fs::read_to_string(
+            self.proc_root.join("sys/kernel/random/boot_id"),
+        )?
+        .trim()
+        .to_owned();
+        if boot_id.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Linux boot ID is empty",
+            ));
+        }
+
+        let namespaces = crate::namespaces::inspect_current(&self.proc_root)?
+            .into_iter()
+            .map(|namespace| NamespaceIdentity {
+                kind: namespace.kind,
+                inode: namespace.inode,
+            })
+            .collect::<Vec<_>>();
+        let cgroup_membership = std::fs::read_to_string(self.proc_root.join("self/cgroup"))
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let context = HostExecutionContext {
+            platform: "linux".into(),
+            kernel_release,
+            boot_id: Some(boot_id),
+            namespaces,
+            cgroup_membership,
+            observed_at_unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        };
+        context.validate().map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidData, error)
+        })?;
+        if !context.is_complete() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Linux execution context is missing boot, network, mount or PID namespace identity",
+            ));
+        }
+        Ok(context)
+    }
+
+    fn revalidate_target(
+        &self,
+        target: &TargetIdentity,
+        expected_host: &HostExecutionContext,
+    ) -> TargetValidation {
+        let unknown = |detail: String| TargetValidation::unknown(target, expected_host, detail);
+        let mismatch = |detail: String| TargetValidation::mismatch(target, expected_host, detail);
+
+        if let Err(error) = target.validate() {
+            return unknown(format!("target descriptor is invalid: {error}"));
+        }
+        if !expected_host.is_complete() || expected_host.validate().is_err() {
+            return unknown("captured host execution context is incomplete or invalid".into());
+        }
+
+        let current = match self.inspect_execution_context() {
+            Ok(context) => context,
+            Err(error) => return unknown(format!("could not refresh host execution context: {error}")),
+        };
+        if current.fingerprint() != expected_host.fingerprint() {
+            return mismatch("host boot or namespace identity changed after planning".into());
+        }
+
+        match &target.scope {
+            TargetScope::Host => TargetValidation::verified(
+                target,
+                &current,
+                "host boot and namespace identities still match",
+            ),
+            TargetScope::NetworkInterface {
+                name,
+                ifindex,
+                namespace_inode,
+            } => {
+                let current_net_inode = current
+                    .namespaces
+                    .iter()
+                    .find(|namespace| namespace.kind == "net")
+                    .map(|namespace| namespace.inode);
+                if current_net_inode != Some(*namespace_inode) {
+                    return mismatch("network namespace identity no longer matches the target".into());
+                }
+                let ifindex_path = self.sys_root.join("class/net").join(name).join("ifindex");
+                match std::fs::read_to_string(ifindex_path) {
+                    Ok(value) => match value.trim().parse::<u32>() {
+                        Ok(actual) if actual == *ifindex => TargetValidation::verified(
+                            target,
+                            &current,
+                            "network interface name, ifindex and namespace identity match",
+                        ),
+                        Ok(actual) => mismatch(format!(
+                            "network interface ifindex changed: expected {ifindex}, found {actual}"
+                        )),
+                        Err(_) => unknown("network interface ifindex could not be parsed".into()),
+                    },
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        mismatch("network interface no longer exists in the target namespace".into())
+                    }
+                    Err(error) => unknown(format!("could not inspect network interface ifindex: {error}")),
+                }
+            }
+            TargetScope::Process {
+                pid,
+                start_time_ticks,
+                namespaces,
+            } => {
+                let actual_start = match crate::namespaces::process_start_time_ticks(&self.proc_root, *pid) {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return mismatch("target process no longer exists".into())
+                    }
+                    Err(error) => return unknown(format!("could not inspect target process identity: {error}")),
+                };
+                if actual_start != *start_time_ticks {
+                    return mismatch(format!(
+                        "PID was reused or process changed: expected start time {start_time_ticks}, found {actual_start}"
+                    ));
+                }
+                let actual_namespaces = match crate::namespaces::inspect_process(&self.proc_root, *pid) {
+                    Ok(values) => values
+                        .into_iter()
+                        .map(|namespace| NamespaceIdentity {
+                            kind: namespace.kind,
+                            inode: namespace.inode,
+                        })
+                        .collect::<Vec<_>>(),
+                    Err(error) => return unknown(format!("could not inspect target process namespaces: {error}")),
+                };
+                if actual_namespaces != *namespaces {
+                    return mismatch("target process namespace identities changed".into());
+                }
+                TargetValidation::verified(
+                    target,
+                    &current,
+                    "PID start time and process namespace identities match",
+                )
+            }
+            TargetScope::Cgroup {
+                path,
+                device,
+                inode,
+            } => {
+                let relative = match Path::new(path).strip_prefix("/") {
+                    Ok(value)
+                        if value.components().all(|component| matches!(component, Component::Normal(_))) =>
+                    {
+                        value
+                    }
+                    _ => return unknown("cgroup target path is not a normalized absolute path".into()),
+                };
+                let target_path = self.sys_root.join("fs/cgroup").join(relative);
+                match std::fs::metadata(target_path) {
+                    Ok(metadata) if metadata.dev() == *device && metadata.ino() == *inode => {
+                        TargetValidation::verified(
+                            target,
+                            &current,
+                            "cgroup path, device and inode identities match",
+                        )
+                    }
+                    Ok(metadata) => mismatch(format!(
+                        "cgroup identity changed: expected device/inode {device}/{inode}, found {}/{}",
+                        metadata.dev(),
+                        metadata.ino()
+                    )),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        mismatch("target cgroup no longer exists".into())
+                    }
+                    Err(error) => unknown(format!("could not inspect target cgroup: {error}")),
+                }
+            }
+            TargetScope::SystemdUnit { .. } => unknown(
+                "systemd unit invocation identity requires an authoritative service-manager adapter"
+                    .into(),
+            ),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +571,109 @@ mod tests {
             .capabilities
             .contains_key("host.linux.network.interfaces.read"));
         assert!(snapshot.observed_at_unix_ms > 0);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn execution_fixture(label: &str) -> (std::path::PathBuf, LinuxHost) {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "rusty-target-revalidation-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let proc_root = root.join("proc");
+        let sys_root = root.join("sys");
+        std::fs::create_dir_all(proc_root.join("self/ns")).unwrap();
+        std::fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
+        std::fs::create_dir_all(sys_root.join("class/net/eth0")).unwrap();
+        std::fs::write(proc_root.join("sys/kernel/osrelease"), "test-kernel\n").unwrap();
+        std::fs::write(
+            proc_root.join("sys/kernel/random/boot_id"),
+            "01234567-89ab-cdef-0123-456789abcdef\n",
+        )
+        .unwrap();
+        std::fs::write(proc_root.join("self/cgroup"), "0::/system.slice/test.scope\n").unwrap();
+        for (kind, inode) in [("mnt", 10), ("net", 11), ("pid", 12), ("user", 13)] {
+            symlink(
+                format!("{kind}:[{inode}]"),
+                proc_root.join("self/ns").join(kind),
+            )
+            .unwrap();
+        }
+        std::fs::write(sys_root.join("class/net/eth0/ifindex"), "2\n").unwrap();
+        let host = LinuxHost::new(&proc_root, &sys_root);
+        (root, host)
+    }
+
+    #[test]
+    fn revalidates_network_interface_identity_and_detects_ifindex_reuse() {
+        let (root, host) = execution_fixture("interface");
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Network,
+            rusty_runtime::model::ResourceId("network:wan0".into()),
+            "netdev:eth0",
+            TargetScope::NetworkInterface {
+                name: "eth0".into(),
+                ifindex: 2,
+                namespace_inode: 11,
+            },
+        );
+
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+        std::fs::write(root.join("sys/class/net/eth0/ifindex"), "3\n").unwrap();
+        let result = host.revalidate_target(&target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
+        assert!(result.detail.contains("ifindex changed"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidation_fails_when_host_namespace_identity_changes() {
+        let (root, host) = execution_fixture("host-context");
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::RuntimeConfig,
+            rusty_runtime::model::ResourceId("runtime:logging".into()),
+            "host",
+            TargetScope::Host,
+        );
+
+        std::os::unix::fs::remove_file(root.join("proc/self/ns/net")).unwrap();
+        std::os::unix::fs::symlink("net:[99]", root.join("proc/self/ns/net")).unwrap();
+        let result = host.revalidate_target(&target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
+        assert!(result.detail.contains("identity changed"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn systemd_target_is_unknown_without_authoritative_invocation_evidence() {
+        let (root, host) = execution_fixture("systemd");
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Service,
+            rusty_runtime::model::ResourceId("service:web".into()),
+            "systemd:nginx.service",
+            TargetScope::SystemdUnit {
+                unit: "nginx.service".into(),
+                invocation_id: None,
+            },
+        );
+
+        let result = host.revalidate_target(&target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Unknown);
+        assert!(result.detail.contains("authoritative service-manager"));
 
         std::fs::remove_dir_all(root).unwrap();
     }
