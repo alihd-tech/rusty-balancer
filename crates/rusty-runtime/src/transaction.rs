@@ -165,7 +165,9 @@ mod tests {
     fn journal_retains_only_the_most_recent_terminal_operations() {
         let mut journal = OperationJournal::default();
         for revision in 0..1025 {
-            journal.record(RuntimeOperation::new(format!("op-{revision}"), revision));
+            let mut operation = RuntimeOperation::new(format!("op-{revision}"), revision);
+            operation.phase = OperationPhase::Committed;
+            journal.record(operation);
         }
 
         assert_eq!(journal.operations.len(), 1024);
@@ -177,7 +179,9 @@ mod tests {
     fn journal_retains_in_flight_operations_when_pruning_terminal_entries() {
         let mut journal = OperationJournal::default();
         for revision in 0..1024 {
-            journal.record(RuntimeOperation::new(format!("op-{revision}"), revision));
+            let mut operation = RuntimeOperation::new(format!("op-{revision}"), revision);
+            operation.phase = OperationPhase::Committed;
+            journal.record(operation);
         }
         let mut pending = RuntimeOperation::new("pending", 2048);
         pending.phase = OperationPhase::Applying;
@@ -201,5 +205,7 @@ mod tests {
         assert!(operation.resource_id.is_none());
         assert!(operation.authorizations.is_empty());
         assert!(operation.before.is_none());
+        assert!(!operation.rollback_allowed);
+        assert!(operation.plan.is_none());
     }
 }

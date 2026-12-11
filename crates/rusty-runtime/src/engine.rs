@@ -333,7 +333,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
 
-            let plan = match pending.as_ref().and_then(|operation| operation.plan.as_ref()) {
+            let plan = match pending
+                .as_ref()
+                .and_then(|operation| operation.plan.as_ref())
+            {
                 Some(plan) => ExecutionPlan {
                     summary: plan.summary.clone(),
                     reversible: plan.reversible,
@@ -410,11 +413,9 @@ impl<S: StateStore> ReconcileEngine<S> {
             };
 
             let mut operation = match previous_operation {
-                Some(previous)
-                    if !previous.phase.is_terminal() && previous.plan.is_some() =>
-                {
+                Some(previous) if !previous.phase.is_terminal() && previous.plan.is_some() => {
                     previous
-                },
+                }
                 _ => RuntimeOperation::for_resource(
                     operation_id.clone(),
                     operation_id.clone(),
