@@ -88,6 +88,18 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
             };
 
             match observed {
+                Some(observed) if observed.id != resource.id => {
+                    snapshot.observed.remove(&resource.id);
+                    let error = format!(
+                        "resource handler observed unexpected resource ID: expected {}, got {}",
+                        resource.id.0, observed.id.0
+                    );
+                    report.failed.push((resource.id.clone(), error.clone()));
+                    operation.phase = OperationPhase::Failed;
+                    operation.detail = Some(error);
+                    snapshot.operations.record(operation);
+                    continue;
+                }
                 Some(observed) => {
                     snapshot
                         .observed
@@ -104,6 +116,16 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
 
             operation.phase = OperationPhase::Applying;
             match self.handler.apply(resource).await {
+                Ok(observed) if observed.id != resource.id => {
+                    snapshot.observed.remove(&resource.id);
+                    let error = format!(
+                        "resource handler applied unexpected resource ID: expected {}, got {}",
+                        resource.id.0, observed.id.0
+                    );
+                    report.failed.push((resource.id.clone(), error.clone()));
+                    operation.phase = OperationPhase::Failed;
+                    operation.detail = Some(error);
+                }
                 Ok(observed) => {
                     snapshot
                         .observed
@@ -218,6 +240,8 @@ mod tests {
         fail_observe: bool,
         fail_apply: bool,
         apply_delay: bool,
+        observe_wrong_id: bool,
+        apply_wrong_id: bool,
     }
 
     impl ResourceHandler for FakeHandler {
@@ -226,12 +250,18 @@ mod tests {
             desired: &'a DesiredResource,
         ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>
         {
-            let observed = self.observed.lock().unwrap().get(&desired.id).cloned();
+            let mut observed = self.observed.lock().unwrap().get(&desired.id).cloned();
             let fail_observe = self.fail_observe;
+            let observe_wrong_id = self.observe_wrong_id;
             Box::pin(async move {
                 if fail_observe {
                     Err("observe failed".into())
                 } else {
+                    if observe_wrong_id {
+                        if let Some(observed) = observed.as_mut() {
+                            observed.id = ResourceId("unexpected:resource".into());
+                        }
+                    }
                     Ok(observed)
                 }
             })
@@ -245,6 +275,7 @@ mod tests {
             let apply_count = Arc::clone(&self.apply_count);
             let fail_apply = self.fail_apply;
             let apply_delay = self.apply_delay;
+            let apply_wrong_id = self.apply_wrong_id;
 
             Box::pin(async move {
                 apply_count.fetch_add(1, Ordering::Relaxed);
@@ -255,17 +286,20 @@ mod tests {
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
 
-                let observed = ObservedResource {
+                let mut observed = ObservedResource {
                     id: desired.id.clone(),
                     kind: desired.kind.clone(),
                     fingerprint: fingerprint(&desired.spec),
                     healthy: true,
                     attributes: Default::default(),
                 };
+                if apply_wrong_id {
+                    observed.id = ResourceId("unexpected:resource".into());
+                }
                 observed_store
                     .lock()
                     .unwrap()
-                    .insert(desired.id.clone(), observed.clone());
+                    .insert(observed.id.clone(), observed.clone());
                 Ok(observed)
             })
         }
@@ -390,6 +424,68 @@ mod tests {
         assert_eq!(report.failed.len(), 1);
         assert_eq!(report.failed[0].1, "observe failed: observe failed");
         assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert!(!store.snapshot().observed.contains_key(&desired.id));
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_observation_for_an_unexpected_resource_id() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let handler = FakeHandler {
+            observe_wrong_id: true,
+            ..FakeHandler::default()
+        };
+        handler.observed.lock().unwrap().insert(
+            desired.id.clone(),
+            ObservedResource {
+                id: desired.id.clone(),
+                kind: desired.kind.clone(),
+                fingerprint: fingerprint(&desired.spec),
+                healthy: true,
+                attributes: Default::default(),
+            },
+        );
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(handler, store.clone());
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired))
+            .await
+            .unwrap();
+
+        assert_eq!(report.applied, 0);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("unexpected resource ID"));
+        assert!(!store.snapshot().observed.contains_key(&desired.id));
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_apply_result_for_an_unexpected_resource_id() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let handler = FakeHandler {
+            apply_wrong_id: true,
+            ..FakeHandler::default()
+        };
+        let engine = ReconcileEngine::new(handler, store.clone());
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired))
+            .await
+            .unwrap();
+
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("unexpected resource ID"));
         assert!(!store.snapshot().observed.contains_key(&desired.id));
         assert_eq!(
             store.snapshot().operations.operations[0].phase,
