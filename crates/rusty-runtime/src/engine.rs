@@ -422,7 +422,9 @@ mod tests {
         };
         let mut persisted = store.snapshot();
         persisted.generation = 12;
-        persisted.desired.insert(desired.id.clone(), desired.clone());
+        persisted
+            .desired
+            .insert(desired.id.clone(), desired.clone());
         persisted
             .observed
             .insert(desired.id.clone(), observed.clone());
