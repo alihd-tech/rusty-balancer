@@ -318,6 +318,10 @@ impl LinuxHost {
             }
         }
 
+        let execution_context_fingerprint = self
+            .inspect_execution_context()
+            .ok()
+            .map(|context| context.fingerprint());
         HostCapabilitySnapshot {
             schema_version: 1,
             platform: identity.platform.clone(),
@@ -326,6 +330,7 @@ impl LinuxHost {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis(),
+            execution_context_fingerprint,
             capabilities,
         }
     }
