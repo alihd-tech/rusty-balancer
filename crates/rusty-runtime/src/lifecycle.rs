@@ -5,8 +5,8 @@ use crate::{
         ResourceHandlerCapabilities, ResourceHandlerRegistry,
     },
     host::{
-        CapabilityCheck, CapabilityState, HostCapabilityGate, HostCapabilitySnapshot,
-        HostIdentity, HostInspector,
+        CapabilityCheck, CapabilityState, HostCapabilityGate, HostCapabilitySnapshot, HostIdentity,
+        HostInspector,
     },
     model::{DesiredResource, ResourceKind},
     store::{StateStore, StoreError},
@@ -75,7 +75,8 @@ fn evaluate_handler_availability(
         .map(|handler| {
             let platform = snapshot.map(|value| value.platform.as_str());
             if !handler.supported_platforms.is_empty()
-                && platform.is_some_and(|value| !handler.supported_platforms.iter().any(|p| p == value))
+                && platform
+                    .is_some_and(|value| !handler.supported_platforms.iter().any(|p| p == value))
             {
                 return HandlerAvailability {
                     kind: handler.kind,
@@ -90,16 +91,26 @@ fn evaluate_handler_availability(
             }
             let checks = match snapshot {
                 Some(snapshot) => snapshot.assess(&handler.required_host_capabilities),
-                None => handler.required_host_capabilities.iter().map(|id| CapabilityCheck {
-                    id: id.clone(),
-                    state: CapabilityState::Unknown,
-                    source: None,
-                    detail: Some("host capabilities have not been inspected".into()),
-                }).collect(),
+                None => handler
+                    .required_host_capabilities
+                    .iter()
+                    .map(|id| CapabilityCheck {
+                        id: id.clone(),
+                        state: CapabilityState::Unknown,
+                        source: None,
+                        detail: Some("host capabilities have not been inspected".into()),
+                    })
+                    .collect(),
             };
-            let state = if checks.iter().any(|check| check.state == CapabilityState::Degraded) {
+            let state = if checks
+                .iter()
+                .any(|check| check.state == CapabilityState::Degraded)
+            {
                 HandlerAvailabilityState::Degraded
-            } else if checks.iter().any(|check| check.state != CapabilityState::Available) {
+            } else if checks
+                .iter()
+                .any(|check| check.state != CapabilityState::Available)
+            {
                 HandlerAvailabilityState::Unavailable
             } else {
                 HandlerAvailabilityState::Available
@@ -274,14 +285,13 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         let inspector: Arc<dyn HostInspector> = Arc::new(inspector);
         let inspector_for_task = Arc::clone(&inspector);
 
-        let (host, host_capabilities) =
-            match tokio::task::spawn_blocking(move || {
-                let host = inspector_for_task.inspect()?;
-                let capabilities = inspector_for_task.inspect_capabilities(&host);
-                Ok::<_, std::io::Error>((host, capabilities))
-            })
-            .await
-            {
+        let (host, host_capabilities) = match tokio::task::spawn_blocking(move || {
+            let host = inspector_for_task.inspect()?;
+            let capabilities = inspector_for_task.inspect_capabilities(&host);
+            Ok::<_, std::io::Error>((host, capabilities))
+        })
+        .await
+        {
                 Ok(Ok(result)) => result,
                 Ok(Err(error)) => {
                     status.mark_failed(error.to_string());
@@ -303,12 +313,17 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         match engine.recover().await {
             Ok(report) => {
                 status.set_recovery(RecoverySummary::from(&report));
-                let handlers_unavailable = status.snapshot().handler_availability.iter().any(
-                    |handler| matches!(
-                        handler.state,
-                        HandlerAvailabilityState::Unavailable | HandlerAvailabilityState::Degraded
-                    ),
-                );
+                let handlers_unavailable = status
+                    .snapshot()
+                    .handler_availability
+                    .iter()
+                    .any(|handler| {
+                        matches!(
+                            handler.state,
+                            HandlerAvailabilityState::Unavailable
+                                | HandlerAvailabilityState::Degraded
+                        )
+                    });
                 status.set_phase(if report.failed.is_empty() && !handlers_unavailable {
                     RuntimePhase::Ready
                 } else {
@@ -345,11 +360,10 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         });
         let inspector = Arc::clone(&self.inspector);
         let fallback_identity = identity.clone();
-        let snapshot = tokio::task::spawn_blocking(move || {
-            inspector.inspect_capabilities(&identity)
-        })
-        .await
-        .unwrap_or_else(|_| HostCapabilitySnapshot::unknown(&fallback_identity));
+        let snapshot =
+            tokio::task::spawn_blocking(move || inspector.inspect_capabilities(&identity))
+                .await
+                .unwrap_or_else(|_| HostCapabilitySnapshot::unknown(&fallback_identity));
         self.capability_gate.replace(snapshot.clone());
         self.status.set_host_capabilities(snapshot.clone());
         snapshot
@@ -374,17 +388,24 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         match self.engine.reconcile_as(desired, principal).await {
             Ok(report) => {
                 self.status.set_recovery(RecoverySummary::from(&report));
-                let handlers_unavailable = self.status.snapshot().handler_availability.iter().any(
-                    |handler| matches!(
-                        handler.state,
-                        HandlerAvailabilityState::Unavailable | HandlerAvailabilityState::Degraded
-                    ),
-                );
-                self.status.set_phase(if report.failed.is_empty() && !handlers_unavailable {
-                    RuntimePhase::Ready
-                } else {
-                    RuntimePhase::Degraded
-                });
+                let handlers_unavailable = self
+                    .status
+                    .snapshot()
+                    .handler_availability
+                    .iter()
+                    .any(|handler| {
+                        matches!(
+                            handler.state,
+                            HandlerAvailabilityState::Unavailable
+                                | HandlerAvailabilityState::Degraded
+                        )
+                    });
+                self.status
+                    .set_phase(if report.failed.is_empty() && !handlers_unavailable {
+                        RuntimePhase::Ready
+                    } else {
+                        RuntimePhase::Degraded
+                    });
                 Ok(report)
             }
             Err(error) => {
