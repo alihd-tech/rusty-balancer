@@ -55,7 +55,11 @@ echo "checking native operator JSON status"
 json_status="$(target/debug/rusty-balancer --config "$tmp/config.toml" --json status)"
 printf '%s\n' "$json_status"
 grep -q '"revision": 1' <<<"$json_status"
-target/debug/rusty-balancer --config "$tmp/config.toml" doctor | grep -q 'Runtime readiness: ready'
+echo "checking native operator doctor"
+doctor_output="$(target/debug/rusty-balancer --config "$tmp/config.toml" doctor)"
+printf '%s\n' "$doctor_output"
+grep -q 'Data-plane readiness: ready' <<<"$doctor_output"
+grep -q 'Host-runtime readiness: ready' <<<"$doctor_output"
 target/debug/rusty-balancer --config "$tmp/config.toml" routes list | grep -q 'destination=static'
 target/debug/rusty-balancer --config "$tmp/config.toml" upstreams health | grep -q 'Upstream health'
 target/debug/rusty-balancer --config "$tmp/config.toml" certificates list | grep -q 'TLS: disabled'
