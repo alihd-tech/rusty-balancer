@@ -37,7 +37,7 @@ The snapshot generation increments only when the persisted snapshot changes. Old
 
 A submitted batch is **upsert-only**. Resources omitted from a batch are retained; omission does not request deletion. The handler contract currently supports observation and application only. Deletion is intentionally deferred until resource-removal semantics are defined.
 
-The operation journal stores the terminal outcome of each attempted reconciliation operation. It is persisted with the snapshot, but it is not a write-ahead log and does not provide crash recovery or a durable record of every intermediate phase. The journal retains the most recent 1,024 operations.
+The operation journal stores terminal outcomes for application attempts and observation failures. A resource already in the desired state is treated as a no-op and does not create an operation entry. The journal is persisted with the snapshot, but it is not a write-ahead log and does not provide crash recovery or a durable record of every intermediate phase. The journal retains the most recent 1,024 operations.
 
 FileStateStore is a local single-writer store. Calls through one ReconcileEngine instance are serialized; use one engine instance for a given store. Atomic replacement protects a snapshot from partial file writes, but cross-process coordination, schema migrations, encryption at rest, and recovery orchestration are not implemented.
 
