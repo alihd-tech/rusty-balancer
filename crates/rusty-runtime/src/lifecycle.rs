@@ -292,16 +292,16 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         })
         .await
         {
-                Ok(Ok(result)) => result,
-                Ok(Err(error)) => {
-                    status.mark_failed(error.to_string());
-                    return Err(RuntimeBootstrapError::HostInspection(error));
-                }
-                Err(error) => {
-                    status.mark_failed(error.to_string());
-                    return Err(RuntimeBootstrapError::HostInspectionTask(error.to_string()));
-                }
-            };
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => {
+                status.mark_failed(error.to_string());
+                return Err(RuntimeBootstrapError::HostInspection(error));
+            }
+            Err(error) => {
+                status.mark_failed(error.to_string());
+                return Err(RuntimeBootstrapError::HostInspectionTask(error.to_string()));
+            }
+        };
         status.set_host(host);
         status.set_host_capabilities(host_capabilities.clone());
         status.set_phase(RuntimePhase::Recovering);
