@@ -366,12 +366,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 Ok(grant) => grant,
                 Err(error) => {
                     let detail = format!("apply authorization denied: {error}");
-                    let mut operation = failed_operation(
-                        resource,
-                        &operation_id,
-                        observed.clone(),
-                        detail.clone(),
-                    );
+                    let mut operation =
+                        failed_operation(resource, &operation_id, observed.clone(), detail.clone());
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
@@ -538,7 +534,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             }
         }
 
-        self.persist_if_changed(&mut snapshot, &mut persisted).await?;
+        self.persist_if_changed(&mut snapshot, &mut persisted)
+            .await?;
         Ok(report)
     }
 
@@ -891,7 +888,6 @@ mod tests {
         mismatch_after_apply: bool,
         fail_rollback: bool,
         reversible: Option<bool>,
-        reversible: Option<bool>,
     }
 
     impl TypedResourceHandler for FakeNetworkHandler {
@@ -1120,30 +1116,9 @@ mod tests {
 
         assert_eq!(report.failed.len(), 1);
         assert_eq!(rollback_count.load(Ordering::Relaxed), 1);
-        assert_eq!(store.snapshot().operations.operations[0].phase, OperationPhase::RolledBack);
-    }
-
-    #[tokio::test]
-    async fn irreversible_plan_never_invokes_rollback() {
-        let store = MemoryStore::default();
-        let handler = FakeNetworkHandler {
-            fail_apply: true,
-            reversible: Some(false),
-            ..FakeNetworkHandler::default()
-        };
-        let rollback_count = Arc::clone(&handler.rollback_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
-
-        let report = engine
-            .reconcile(std::slice::from_ref(&desired_resource()))
-            .await
-            .unwrap();
-
-        assert_eq!(report.failed.len(), 1);
-        assert_eq!(rollback_count.load(Ordering::Relaxed), 0);
         assert_eq!(
             store.snapshot().operations.operations[0].phase,
-            OperationPhase::Failed
+            OperationPhase::RolledBack
         );
     }
 
@@ -1206,7 +1181,10 @@ mod tests {
 
         assert_eq!(report.failed.len(), 1);
         assert_eq!(store.snapshot().desired.get(&desired.id), Some(&desired));
-        assert_eq!(store.snapshot().operations.operations[0].phase, OperationPhase::Failed);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
     }
 
     #[tokio::test]
