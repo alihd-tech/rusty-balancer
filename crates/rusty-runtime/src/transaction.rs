@@ -243,5 +243,4 @@ mod tests {
         assert!(authorization.target_fingerprint.is_none());
         assert!(authorization.host_fingerprint.is_none());
     }
-
 }
