@@ -93,8 +93,7 @@ impl StateStore for FileStateStore {
             match tokio::fs::read(&self.path).await {
                 Ok(bytes) => {
                     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-                    let is_versioned =
-                        value.get("schema_version").is_some() && value.get("snapshot").is_some();
+                    let is_versioned = value.get("schema_version").is_some();
 
                     if is_versioned {
                         let persisted: PersistedSnapshot = serde_json::from_value(value)?;
@@ -302,6 +301,7 @@ mod tests {
         .await
         .unwrap();
 
+        let original = tokio::fs::read(&path).await.unwrap();
         let store = FileStateStore::new(&path).unwrap();
         let error = store.load().await.unwrap_err();
 
@@ -312,6 +312,7 @@ mod tests {
                 supported: CURRENT_SCHEMA_VERSION
             } if found == CURRENT_SCHEMA_VERSION + 1
         ));
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), original);
 
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }
