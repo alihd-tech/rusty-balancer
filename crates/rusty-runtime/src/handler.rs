@@ -1,5 +1,5 @@
 use crate::{
-    host::{CapabilityState, HostCapabilityGate},
+    host::{CapabilityState, HostCapabilityGate, HostExecutionContext, TargetIdentity},
     model::{
         DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
     },
@@ -52,6 +52,7 @@ pub struct ExecutionPlan {
     pub reversible: bool,
     #[serde(default)]
     pub required_host_capabilities: Vec<String>,
+    pub target: TargetIdentity,
 }
 
 impl ExecutionPlan {
@@ -61,6 +62,9 @@ impl ExecutionPlan {
                 "execution plan summary must be 1..=512 bytes",
             ));
         }
+        self.target
+            .validate()
+            .map_err(|error| HandlerError::new(format!("invalid target identity: {error}")))?;
         if self.required_host_capabilities.iter().any(|value| {
             value.is_empty()
                 || value.len() > 128
@@ -84,6 +88,8 @@ pub struct OperationContext {
     pub principal: ExecutionPrincipal,
     pub resource_id: crate::model::ResourceId,
     pub revision: u64,
+    pub host_context: Option<HostExecutionContext>,
+    pub target: Option<TargetIdentity>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -124,6 +130,8 @@ pub struct AuthorizationRequest {
     pub revision: u64,
     pub required_host_capabilities: Vec<String>,
     pub supported_platforms: Vec<String>,
+    pub host_context: Option<HostExecutionContext>,
+    pub target: Option<TargetIdentity>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -182,6 +190,48 @@ impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A
         request: &AuthorizationRequest,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         let snapshot = self.gate.snapshot();
+        if matches!(
+            request.action,
+            OperationAction::Apply | OperationAction::Rollback
+        ) {
+            let Some(target) = request.target.as_ref() else {
+                return Err(AuthorizationError::new(
+                    "mutating authorization requires a target-scoped identity",
+                ));
+            };
+            let Some(host_context) = request.host_context.as_ref() else {
+                return Err(AuthorizationError::new(
+                    "mutating authorization requires a captured host execution context",
+                ));
+            };
+            if !host_context.is_complete() || host_context.validate().is_err() {
+                return Err(AuthorizationError::new(
+                    "mutating authorization requires a complete, valid host execution context",
+                ));
+            }
+            if host_context.platform != snapshot.platform
+                || host_context.kernel_release != snapshot.kernel_release
+            {
+                return Err(AuthorizationError::new(
+                    "host capability evidence and execution context identify different hosts",
+                ));
+            }
+            if snapshot.execution_context_fingerprint.as_deref()
+                != Some(host_context.fingerprint().as_str())
+            {
+                return Err(AuthorizationError::new(
+                    "host capability evidence and captured execution context fingerprints differ",
+                ));
+            }
+            if target.resource_kind != request.kind || target.resource_id != request.resource_id {
+                return Err(AuthorizationError::new(
+                    "target identity does not match the authorized resource",
+                ));
+            }
+            target.validate().map_err(|error| {
+                AuthorizationError::new(format!("invalid target identity: {error}"))
+            })?;
+        }
         if !request.supported_platforms.is_empty()
             && !request
                 .supported_platforms
@@ -598,30 +648,92 @@ mod tests {
             revision: 1,
             required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
             supported_platforms: vec!["linux".into()],
+            host_context: Some(HostExecutionContext {
+                platform: "linux".into(),
+                kernel_release: "test".into(),
+                boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
+                namespaces: vec![
+                    crate::host::NamespaceIdentity {
+                        kind: "mnt".into(),
+                        inode: 10,
+                    },
+                    crate::host::NamespaceIdentity {
+                        kind: "net".into(),
+                        inode: 11,
+                    },
+                    crate::host::NamespaceIdentity {
+                        kind: "pid".into(),
+                        inode: 12,
+                    },
+                ],
+                cgroup_membership: Some("0::/".into()),
+                observed_at_unix_ms: 1,
+            }),
+            target: Some(TargetIdentity::new(
+                ResourceKind::Network,
+                crate::model::ResourceId("network:wan0".into()),
+                "netdev:eth0",
+                crate::host::TargetScope::NetworkInterface {
+                    name: "eth0".into(),
+                    ifindex: 2,
+                    namespace_inode: 11,
+                },
+            )),
         }
     }
 
-    #[test]
-    fn capability_gate_fails_closed_for_unknown_and_unavailable_evidence() {
+    fn capability_snapshot_for_request(
+        request: &AuthorizationRequest,
+    ) -> crate::host::HostCapabilitySnapshot {
+        let context = request
+            .host_context
+            .as_ref()
+            .expect("test request has host context");
         let identity = crate::host::HostIdentity {
-            platform: "linux".into(),
-            kernel_release: "test".into(),
+            platform: context.platform.clone(),
+            kernel_release: context.kernel_release.clone(),
         };
-        let gate = HostCapabilityGate::new(crate::host::HostCapabilitySnapshot::unknown(&identity));
-        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
-
-        let error = authorizer.authorize(&authorization_request()).unwrap_err();
-        assert!(error.message.contains("Unknown"));
-        assert!(error.message.contains("net_admin"));
+        let mut snapshot = crate::host::HostCapabilitySnapshot::unknown(&identity);
+        snapshot.execution_context_fingerprint = Some(context.fingerprint());
+        snapshot
     }
 
     #[test]
-    fn capability_gate_delegates_only_after_every_requirement_is_available() {
-        let identity = crate::host::HostIdentity {
-            platform: "linux".into(),
-            kernel_release: "test".into(),
-        };
-        let mut snapshot = crate::host::HostCapabilitySnapshot::unknown(&identity);
+    fn capability_gate_rejects_mutations_without_target_scope() {
+        let mut request = authorization_request();
+        let gate = HostCapabilityGate::new(capability_snapshot_for_request(&request));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        request.target = None;
+        let error = authorizer.authorize(&request).unwrap_err();
+        assert!(error.message.contains("target-scoped"));
+    }
+
+    #[test]
+    fn capability_gate_rejects_host_context_from_a_different_host() {
+        let mut request = authorization_request();
+        let gate = HostCapabilityGate::new(capability_snapshot_for_request(&request));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        request.host_context.as_mut().unwrap().kernel_release = "different-kernel".into();
+
+        let error = authorizer.authorize(&request).unwrap_err();
+        assert!(error.message.contains("different hosts"));
+    }
+
+    #[test]
+    fn capability_gate_rejects_target_resource_mismatch() {
+        let mut request = authorization_request();
+        let gate = HostCapabilityGate::new(capability_snapshot_for_request(&request));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        request.target.as_mut().unwrap().resource_id =
+            crate::model::ResourceId("network:other".into());
+        let error = authorizer.authorize(&request).unwrap_err();
+        assert!(error.message.contains("does not match"));
+    }
+
+    #[test]
+    fn capability_gate_rejects_evidence_from_a_different_namespace_context() {
+        let request = authorization_request();
+        let mut snapshot = capability_snapshot_for_request(&request);
         snapshot.capabilities.insert(
             "host.linux.capability.net_admin.effective".into(),
             crate::host::HostCapabilityEvidence {
@@ -632,7 +744,39 @@ mod tests {
         );
         let gate = HostCapabilityGate::new(snapshot);
         let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
-        let grant = authorizer.authorize(&authorization_request()).unwrap();
+        let mut changed_request = request;
+        changed_request.host_context.as_mut().unwrap().namespaces[1].inode += 1;
+
+        let error = authorizer.authorize(&changed_request).unwrap_err();
+        assert!(error.message.contains("fingerprints differ"));
+    }
+
+    #[test]
+    fn capability_gate_fails_closed_for_unknown_and_unavailable_evidence() {
+        let request = authorization_request();
+        let gate = HostCapabilityGate::new(capability_snapshot_for_request(&request));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+
+        let error = authorizer.authorize(&request).unwrap_err();
+        assert!(error.message.contains("Unknown"));
+        assert!(error.message.contains("net_admin"));
+    }
+
+    #[test]
+    fn capability_gate_delegates_only_after_every_requirement_is_available() {
+        let request = authorization_request();
+        let mut snapshot = capability_snapshot_for_request(&request);
+        snapshot.capabilities.insert(
+            "host.linux.capability.net_admin.effective".into(),
+            crate::host::HostCapabilityEvidence {
+                state: CapabilityState::Available,
+                source: "/proc/self/status".into(),
+                detail: Some("effective capability present".into()),
+            },
+        );
+        let gate = HostCapabilityGate::new(snapshot);
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        let grant = authorizer.authorize(&request).unwrap();
         assert_eq!(grant.policy_id, "test.allow_all");
     }
 

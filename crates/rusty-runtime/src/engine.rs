@@ -4,6 +4,7 @@ use crate::{
         ExecutionPlan, ExecutionPrincipal, OperationContext, ResourceHandlerCapabilities,
         ResourceHandlerRegistry,
     },
+    host::{HostExecutionContext, HostInspector, TargetIdentity, TargetValidationState},
     model::{DesiredResource, ObservedResource, ResourceId, RuntimeSnapshot},
     store::{StateStore, StoreError},
     transaction::{OperationAction, OperationAuthorization, OperationPhase, RuntimeOperation},
@@ -18,6 +19,7 @@ pub struct ReconcileEngine<S> {
     handlers: ResourceHandlerRegistry,
     authorizer: Arc<dyn ExecutionAuthorizer>,
     store: S,
+    host_inspector: Option<Arc<dyn HostInspector>>,
     reconcile_lock: tokio::sync::Mutex<()>,
 }
 
@@ -39,6 +41,24 @@ struct RollbackRequest<'a> {
     cause: String,
 }
 
+#[derive(Clone, Copy)]
+struct AuthorizationScope<'a> {
+    target: Option<&'a TargetIdentity>,
+    host_context: Option<&'a HostExecutionContext>,
+}
+
+impl<'a> AuthorizationScope<'a> {
+    fn new(
+        target: Option<&'a TargetIdentity>,
+        host_context: Option<&'a HostExecutionContext>,
+    ) -> Self {
+        Self {
+            target,
+            host_context,
+        }
+    }
+}
+
 impl<S: StateStore> ReconcileEngine<S> {
     pub fn new<A>(handlers: ResourceHandlerRegistry, authorizer: A, store: S) -> Self
     where
@@ -48,6 +68,28 @@ impl<S: StateStore> ReconcileEngine<S> {
             handlers,
             authorizer: Arc::new(authorizer),
             store,
+            host_inspector: None,
+            reconcile_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Construct an engine with an adapter capable of capturing and
+    /// revalidating concrete host targets. Without one, mutating operations
+    /// fail closed.
+    pub fn with_host_inspector<A>(
+        handlers: ResourceHandlerRegistry,
+        authorizer: A,
+        store: S,
+        inspector: Arc<dyn HostInspector>,
+    ) -> Self
+    where
+        A: ExecutionAuthorizer + 'static,
+    {
+        Self {
+            handlers,
+            authorizer: Arc::new(authorizer),
+            store,
+            host_inspector: Some(inspector),
             reconcile_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -94,6 +136,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         recovering: bool,
     ) -> Result<ReconcileReport, StoreError> {
         let mut persisted = snapshot.clone();
+        let host_context = self.inspect_host_context().await;
         let mut report = ReconcileReport::default();
         let mut seen = HashSet::new();
 
@@ -163,11 +206,76 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
 
+            let pending = previous_operation
+                .as_ref()
+                .filter(|operation| !operation.phase.is_terminal())
+                .cloned();
+
+            if pending
+                .as_ref()
+                .is_some_and(|operation| operation.plan.is_none())
+            {
+                let mut operation = pending.clone().expect("pending operation was checked");
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(
+                    "interrupted operation has no persisted target-scoped execution plan; explicit reconciliation is required"
+                        .into(),
+                );
+                snapshot.operations.record(operation);
+                report.failed.push((
+                    resource.id.clone(),
+                    "interrupted operation has no persisted target-scoped execution plan; explicit reconciliation is required"
+                        .into(),
+                ));
+                continue;
+            }
+
+            let pending_target = pending
+                .as_ref()
+                .and_then(|operation| operation.plan.as_ref())
+                .map(|plan| (plan.target.clone(), plan.host_context.clone()));
+            if pending_target
+                .as_ref()
+                .is_some_and(|(target, context)| target.is_none() || context.is_none())
+            {
+                let mut operation = pending.clone().expect("pending operation was checked");
+                let detail = "persisted operation has no target-scoped identity or host context; explicit reconciliation is required".to_owned();
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(detail.clone());
+                snapshot.operations.record(operation);
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+
+            let (observe_target, observe_host_context) = match pending_target {
+                Some((Some(target), Some(context))) => (Some(target), Some(context)),
+                _ => (None, host_context.clone()),
+            };
+            if let (Some(target), Some(expected_host)) =
+                (observe_target.as_ref(), observe_host_context.as_ref())
+            {
+                if let Err(detail) = self.revalidate_target(target, expected_host).await {
+                    let detail = format!(
+                        "persisted target revalidation denied before observation: {detail}"
+                    );
+                    let mut operation = pending
+                        .clone()
+                        .expect("target belongs to a pending operation");
+                    operation.phase = OperationPhase::Failed;
+                    operation.detail = Some(detail.clone());
+                    snapshot.operations.record(operation);
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
+                }
+            }
+
             let observe_context = operation_context(
                 &operation_id,
                 resource,
                 &principal,
                 OperationAction::Observe,
+                observe_target.clone(),
+                observe_host_context.clone(),
             );
             let observe_grant = match self.authorize(
                 &principal,
@@ -175,6 +283,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 &capabilities.required_host_capabilities,
                 &capabilities.supported_platforms,
+                AuthorizationScope::new(observe_target.as_ref(), observe_host_context.as_ref()),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -189,6 +298,30 @@ impl<S: StateStore> ReconcileEngine<S> {
                     continue;
                 }
             };
+
+            if let (Some(target), Some(expected_host)) =
+                (observe_target.as_ref(), observe_host_context.as_ref())
+            {
+                if let Err(detail) = self.revalidate_target(target, expected_host).await {
+                    let detail = format!(
+                        "target revalidation denied immediately before observation: {detail}"
+                    );
+                    if let Some(mut operation) = pending.clone() {
+                        operation.phase = OperationPhase::Failed;
+                        operation.detail = Some(detail.clone());
+                        snapshot.operations.record(operation);
+                    } else {
+                        snapshot.operations.record(failed_operation(
+                            resource,
+                            &operation_id,
+                            None,
+                            detail.clone(),
+                        ));
+                    }
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
+                }
+            }
 
             let observed = match handler.observe(resource, &observe_context).await {
                 Ok(observed) => observed,
@@ -227,11 +360,6 @@ impl<S: StateStore> ReconcileEngine<S> {
                 }
             }
 
-            let pending = previous_operation
-                .as_ref()
-                .filter(|operation| !operation.phase.is_terminal())
-                .cloned();
-
             if let Some(actual) = observed.as_ref() {
                 snapshot
                     .observed
@@ -251,6 +379,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                         operation.authorizations.push(authorization_record(
                             observe_grant,
                             OperationAction::Observe,
+                            observe_target.as_ref(),
+                            observe_host_context.as_ref(),
                         ));
                         snapshot.operations.record(operation);
                         report.failed.push((
@@ -293,30 +423,12 @@ impl<S: StateStore> ReconcileEngine<S> {
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
+                        observe_target.as_ref(),
+                        observe_host_context.as_ref(),
                     ));
                     snapshot.operations.record(operation);
                 }
                 report.unchanged += 1;
-                continue;
-            }
-
-            if recovering
-                && pending
-                    .as_ref()
-                    .is_some_and(|operation| operation.plan.is_none())
-            {
-                let mut operation = pending.clone().expect("pending operation was checked");
-                operation.phase = OperationPhase::Failed;
-                operation.detail = Some(
-                    "interrupted operation has no persisted execution plan; explicit reconciliation is required"
-                        .into(),
-                );
-                snapshot.operations.record(operation);
-                report.failed.push((
-                    resource.id.clone(),
-                    "interrupted operation has no persisted execution plan; explicit reconciliation is required"
-                        .into(),
-                ));
                 continue;
             }
 
@@ -343,43 +455,102 @@ impl<S: StateStore> ReconcileEngine<S> {
                 operation.authorizations.push(authorization_record(
                     observe_grant,
                     OperationAction::Observe,
+                    observe_target.as_ref(),
+                    observe_host_context.as_ref(),
                 ));
                 snapshot.operations.record(operation);
                 report.failed.push((resource.id.clone(), detail));
                 continue;
             }
 
-            let plan = match pending
+            let planned = match pending
                 .as_ref()
                 .and_then(|operation| operation.plan.as_ref())
             {
-                Some(plan) => ExecutionPlan {
-                    summary: plan.summary.clone(),
-                    reversible: plan.reversible,
-                    required_host_capabilities: plan.required_host_capabilities.clone(),
+                Some(record) => match (record.target.clone(), record.host_context.clone()) {
+                    (Some(target), Some(host_context)) => Ok((
+                        ExecutionPlan {
+                            summary: record.summary.clone(),
+                            reversible: record.reversible,
+                            required_host_capabilities: record.required_host_capabilities.clone(),
+                            target,
+                        },
+                        host_context,
+                    )),
+                    _ => Err(
+                        "persisted operation has no target-scoped identity or host context; explicit reconciliation is required"
+                            .to_owned(),
+                    ),
                 },
                 None => match handler.plan(resource, observed.as_ref()) {
-                    Ok(plan) => plan,
-                    Err(error) => {
-                        let detail = format!("execution planning failed: {error}");
-                        let mut operation = failed_operation(
-                            resource,
-                            &operation_id,
-                            observed.clone(),
-                            detail.clone(),
-                        );
-                        operation.authorizations.push(authorization_record(
-                            observe_grant,
-                            OperationAction::Observe,
-                        ));
-                        snapshot.operations.record(operation);
-                        report.failed.push((resource.id.clone(), detail));
-                        continue;
-                    }
+                    Ok(plan) => match host_context.clone() {
+                        Some(host_context) => Ok((plan, host_context)),
+                        None => Err(
+                            "host execution context is unavailable; mutating operation is denied"
+                                .to_owned(),
+                        ),
+                    },
+                    Err(error) => Err(format!("execution planning failed: {error}")),
                 },
+            };
+            let (plan, operation_host_context) = match planned {
+                Ok(value) => value,
+                Err(detail) => {
+                    let mut operation =
+                        failed_operation(resource, &operation_id, observed.clone(), detail.clone());
+                    operation.authorizations.push(authorization_record(
+                        observe_grant,
+                        OperationAction::Observe,
+                        observe_target.as_ref(),
+                        observe_host_context.as_ref(),
+                    ));
+                    snapshot.operations.record(operation);
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
+                }
             };
             if let Err(error) = plan.validate() {
                 let detail = format!("invalid execution plan: {error}");
+                snapshot.operations.record(failed_operation(
+                    resource,
+                    &operation_id,
+                    observed.clone(),
+                    detail.clone(),
+                ));
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+            if plan.target.resource_kind != resource.kind || plan.target.resource_id != resource.id
+            {
+                let detail =
+                    "execution plan target does not match the desired resource identity".to_owned();
+                snapshot.operations.record(failed_operation(
+                    resource,
+                    &operation_id,
+                    observed.clone(),
+                    detail.clone(),
+                ));
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+            if !operation_host_context.is_complete() || operation_host_context.validate().is_err() {
+                let detail =
+                    "execution plan is not bound to a complete, valid host execution context"
+                        .to_owned();
+                snapshot.operations.record(failed_operation(
+                    resource,
+                    &operation_id,
+                    observed.clone(),
+                    detail.clone(),
+                ));
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+            if let Err(detail) = self
+                .revalidate_target(&plan.target, &operation_host_context)
+                .await
+            {
+                let detail = format!("target revalidation denied before authorization: {detail}");
                 snapshot.operations.record(failed_operation(
                     resource,
                     &operation_id,
@@ -413,6 +584,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Apply,
                 &required_capabilities,
                 &capabilities.supported_platforms,
+                AuthorizationScope::new(Some(&plan.target), Some(&operation_host_context)),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -422,6 +594,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
+                        observe_target.as_ref(),
+                        observe_host_context.as_ref(),
                     ));
                     snapshot.operations.record(operation);
                     report.failed.push((resource.id.clone(), detail));
@@ -450,6 +624,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                     summary: plan.summary.clone(),
                     reversible: plan.reversible,
                     required_host_capabilities: plan.required_host_capabilities.clone(),
+                    target: Some(plan.target.clone()),
+                    host_context: Some(operation_host_context.clone()),
                 });
             }
             operation.phase = OperationPhase::Authorized;
@@ -457,17 +633,43 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 observe_grant,
                 OperationAction::Observe,
+                observe_target.as_ref(),
+                observe_host_context.as_ref(),
             ));
-            operation
-                .authorizations
-                .push(authorization_record(apply_grant, OperationAction::Apply));
+            operation.authorizations.push(authorization_record(
+                apply_grant,
+                OperationAction::Apply,
+                Some(&plan.target),
+                Some(&operation_host_context),
+            ));
             operation.phase = OperationPhase::Applying;
             snapshot.operations.record(operation.clone());
             self.persist_if_changed(&mut snapshot, &mut persisted)
                 .await?;
 
-            let apply_context =
-                operation_context(&operation_id, resource, &principal, OperationAction::Apply);
+            if let Err(detail) = self
+                .revalidate_target(&plan.target, &operation_host_context)
+                .await
+            {
+                let detail =
+                    format!("target revalidation denied immediately before apply: {detail}");
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(detail.clone());
+                snapshot.operations.record(operation);
+                report.failed.push((resource.id.clone(), detail));
+                self.persist_if_changed(&mut snapshot, &mut persisted)
+                    .await?;
+                continue;
+            }
+
+            let apply_context = operation_context(
+                &operation_id,
+                resource,
+                &principal,
+                OperationAction::Apply,
+                Some(plan.target.clone()),
+                Some(operation_host_context.clone()),
+            );
             let apply_result = handler
                 .apply(resource, &plan, operation.before.as_ref(), &apply_context)
                 .await;
@@ -504,13 +706,40 @@ impl<S: StateStore> ReconcileEngine<S> {
                 resource,
                 &principal,
                 OperationAction::Observe,
+                Some(plan.target.clone()),
+                Some(operation_host_context.clone()),
             );
+            if let Err(detail) = self
+                .revalidate_target(&plan.target, &operation_host_context)
+                .await
+            {
+                let cause = format!("post-apply target revalidation failed: {detail}");
+                let before_for_rollback = operation.before.clone();
+                self.rollback_operation(
+                    RollbackRequest {
+                        handler,
+                        resource,
+                        capabilities: &capabilities,
+                        principal: &principal,
+                        operation: &mut operation,
+                        before: before_for_rollback,
+                        required_host_capabilities: required_capabilities,
+                        cause,
+                    },
+                    &mut report,
+                    &mut snapshot,
+                    &mut persisted,
+                )
+                .await?;
+                continue;
+            }
             let verify_grant = match self.authorize(
                 &principal,
                 resource,
                 OperationAction::Observe,
                 &required_capabilities,
                 &capabilities.supported_platforms,
+                AuthorizationScope::new(Some(&plan.target), Some(&operation_host_context)),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -536,9 +765,37 @@ impl<S: StateStore> ReconcileEngine<S> {
                     continue;
                 }
             };
-            operation
-                .authorizations
-                .push(authorization_record(verify_grant, OperationAction::Observe));
+            operation.authorizations.push(authorization_record(
+                verify_grant,
+                OperationAction::Observe,
+                Some(&plan.target),
+                Some(&operation_host_context),
+            ));
+            if let Err(detail) = self
+                .revalidate_target(&plan.target, &operation_host_context)
+                .await
+            {
+                let cause =
+                    format!("target revalidation denied immediately before verification: {detail}");
+                let before_for_rollback = operation.before.clone();
+                self.rollback_operation(
+                    RollbackRequest {
+                        handler,
+                        resource,
+                        capabilities: &capabilities,
+                        principal: &principal,
+                        operation: &mut operation,
+                        before: before_for_rollback,
+                        required_host_capabilities: required_capabilities,
+                        cause,
+                    },
+                    &mut report,
+                    &mut snapshot,
+                    &mut persisted,
+                )
+                .await?;
+                continue;
+            }
 
             let verified = handler.observe(resource, &verify_context).await;
             match verified {
@@ -610,6 +867,47 @@ impl<S: StateStore> ReconcileEngine<S> {
         Ok(report)
     }
 
+    async fn inspect_host_context(&self) -> Option<HostExecutionContext> {
+        let inspector = Arc::clone(self.host_inspector.as_ref()?);
+        tokio::task::spawn_blocking(move || inspector.inspect_execution_context())
+            .await
+            .ok()
+            .and_then(Result::ok)
+    }
+
+    async fn revalidate_target(
+        &self,
+        target: &TargetIdentity,
+        expected_host: &HostExecutionContext,
+    ) -> Result<(), String> {
+        target.validate()?;
+        expected_host.validate()?;
+        if !expected_host.is_complete() {
+            return Err("captured host execution context is incomplete".into());
+        }
+        let inspector = self
+            .host_inspector
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "no host target revalidator is configured".to_owned())?;
+        let target_fingerprint = target.fingerprint.clone();
+        let host_fingerprint = expected_host.fingerprint();
+        let target = target.clone();
+        let expected_host = expected_host.clone();
+        let validation = tokio::task::spawn_blocking(move || {
+            inspector.revalidate_target(&target, &expected_host)
+        })
+        .await
+        .map_err(|error| format!("host target revalidation task failed: {error}"))?;
+        if validation.state != TargetValidationState::Verified
+            || validation.target_fingerprint != target_fingerprint
+            || validation.host_fingerprint != host_fingerprint
+        {
+            return Err(format!("{:?}: {}", validation.state, validation.detail));
+        }
+        Ok(())
+    }
+
     fn authorize(
         &self,
         principal: &ExecutionPrincipal,
@@ -617,6 +915,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         action: OperationAction,
         required_host_capabilities: &[String],
         supported_platforms: &[String],
+        scope: AuthorizationScope<'_>,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         self.authorizer.authorize(&AuthorizationRequest {
             principal: principal.clone(),
@@ -626,6 +925,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             revision: resource.revision,
             required_host_capabilities: required_host_capabilities.to_vec(),
             supported_platforms: supported_platforms.to_vec(),
+            host_context: scope.host_context.cloned(),
+            target: scope.target.cloned(),
         })
     }
 
@@ -646,6 +947,34 @@ impl<S: StateStore> ReconcileEngine<S> {
             required_host_capabilities,
             cause,
         } = request;
+        let target_and_context = operation
+            .plan
+            .as_ref()
+            .and_then(|plan| Some((plan.target.as_ref()?, plan.host_context.as_ref()?)));
+        let (target, operation_host_context) = match target_and_context {
+            Some((target, host_context)) => (target.clone(), host_context.clone()),
+            None => {
+                let detail = format!(
+                    "{cause}; rollback denied because persisted target identity or host context is missing"
+                );
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(detail.clone());
+                snapshot.operations.record(operation.clone());
+                report.failed.push((resource.id.clone(), detail));
+                return Ok(());
+            }
+        };
+        if let Err(detail) = self
+            .revalidate_target(&target, &operation_host_context)
+            .await
+        {
+            let detail = format!("{cause}; rollback target revalidation denied: {detail}");
+            operation.phase = OperationPhase::Failed;
+            operation.detail = Some(detail.clone());
+            snapshot.operations.record(operation.clone());
+            report.failed.push((resource.id.clone(), detail));
+            return Ok(());
+        }
         if !operation.rollback_allowed || !capabilities.can_rollback {
             snapshot.observed.remove(&resource.id);
             let detail = format!("{cause}; handler or execution plan does not support rollback");
@@ -662,6 +991,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             OperationAction::Rollback,
             &required_host_capabilities,
             &capabilities.supported_platforms,
+            AuthorizationScope::new(Some(&target), Some(&operation_host_context)),
         ) {
             Ok(grant) => grant,
             Err(error) => {
@@ -682,15 +1012,34 @@ impl<S: StateStore> ReconcileEngine<S> {
         operation.authorizations.push(authorization_record(
             rollback_grant,
             OperationAction::Rollback,
+            Some(&target),
+            Some(&operation_host_context),
         ));
         snapshot.operations.record(operation.clone());
         self.persist_if_changed(snapshot, persisted).await?;
+
+        if let Err(detail) = self
+            .revalidate_target(&target, &operation_host_context)
+            .await
+        {
+            let detail = format!(
+                "{cause}; target revalidation denied immediately before rollback: {detail}"
+            );
+            operation.phase = OperationPhase::Failed;
+            operation.detail = Some(detail.clone());
+            snapshot.operations.record(operation.clone());
+            report.failed.push((resource.id.clone(), detail));
+            self.persist_if_changed(snapshot, persisted).await?;
+            return Ok(());
+        }
 
         let rollback_context = operation_context(
             &operation.id,
             resource,
             principal,
             OperationAction::Rollback,
+            Some(target.clone()),
+            Some(operation_host_context.clone()),
         );
         if let Err(error) = handler
             .rollback(resource, before.as_ref(), &rollback_context)
@@ -705,14 +1054,32 @@ impl<S: StateStore> ReconcileEngine<S> {
             return Ok(());
         }
 
-        let observe_context =
-            operation_context(&operation.id, resource, principal, OperationAction::Observe);
+        let observe_context = operation_context(
+            &operation.id,
+            resource,
+            principal,
+            OperationAction::Observe,
+            Some(target.clone()),
+            Some(operation_host_context.clone()),
+        );
+        if let Err(detail) = self
+            .revalidate_target(&target, &operation_host_context)
+            .await
+        {
+            let detail = format!("{cause}; rollback target changed before verification: {detail}");
+            operation.phase = OperationPhase::Failed;
+            operation.detail = Some(detail.clone());
+            snapshot.operations.record(operation.clone());
+            report.failed.push((resource.id.clone(), detail));
+            return Ok(());
+        }
         let verify_grant = match self.authorize(
             principal,
             resource,
             OperationAction::Observe,
             &required_host_capabilities,
             &capabilities.supported_platforms,
+            AuthorizationScope::new(Some(&target), Some(&operation_host_context)),
         ) {
             Ok(grant) => grant,
             Err(error) => {
@@ -727,9 +1094,26 @@ impl<S: StateStore> ReconcileEngine<S> {
                 return Ok(());
             }
         };
-        operation
-            .authorizations
-            .push(authorization_record(verify_grant, OperationAction::Observe));
+        operation.authorizations.push(authorization_record(
+            verify_grant,
+            OperationAction::Observe,
+            Some(&target),
+            Some(&operation_host_context),
+        ));
+        if let Err(detail) = self
+            .revalidate_target(&target, &operation_host_context)
+            .await
+        {
+            let detail = format!(
+                "{cause}; target revalidation denied immediately before rollback verification: {detail}"
+            );
+            operation.phase = OperationPhase::Failed;
+            operation.detail = Some(detail.clone());
+            snapshot.operations.record(operation.clone());
+            report.failed.push((resource.id.clone(), detail));
+            self.persist_if_changed(snapshot, persisted).await?;
+            return Ok(());
+        }
 
         let restored = handler.observe(resource, &observe_context).await;
         match restored {
@@ -824,12 +1208,16 @@ fn failed_operation(
 fn authorization_record(
     grant: AuthorizationGrant,
     action: OperationAction,
+    target: Option<&TargetIdentity>,
+    host_context: Option<&HostExecutionContext>,
 ) -> OperationAuthorization {
     OperationAuthorization {
         principal_id: grant.principal_id,
         policy_id: grant.policy_id,
         action,
         granted_unix_ms: grant.granted_unix_ms,
+        target_fingerprint: target.map(|value| value.fingerprint.clone()),
+        host_fingerprint: host_context.map(HostExecutionContext::fingerprint),
     }
 }
 
@@ -838,19 +1226,31 @@ fn operation_context(
     resource: &DesiredResource,
     principal: &ExecutionPrincipal,
     action: OperationAction,
+    target: Option<TargetIdentity>,
+    host_context: Option<HostExecutionContext>,
 ) -> OperationContext {
     let action_key = match action {
         OperationAction::Observe => "observe",
         OperationAction::Apply => "apply",
         OperationAction::Rollback => "rollback",
     };
+    let target_suffix = target
+        .as_ref()
+        .map(|value| format!(":{}", value.fingerprint))
+        .unwrap_or_default();
+    let host_suffix = host_context
+        .as_ref()
+        .map(|value| format!(":{}", value.fingerprint()))
+        .unwrap_or_default();
     OperationContext {
         operation_id: operation_id.to_owned(),
-        idempotency_key: format!("{operation_id}:{action_key}"),
+        idempotency_key: format!("{operation_id}:{action_key}{target_suffix}{host_suffix}"),
         action,
         principal: principal.clone(),
         resource_id: resource.id.clone(),
         revision: resource.revision,
+        host_context,
+        target,
     }
 }
 
@@ -909,6 +1309,10 @@ mod tests {
         handler::{
             HandlerError, HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerRegistry,
             TypedResourceHandler,
+        },
+        host::{
+            HostExecutionContext, HostInspector, NamespaceIdentity, TargetIdentity, TargetScope,
+            TargetValidation,
         },
         model::{
             NetworkSpec, ResourceKind, ResourceSpecType, RuntimeSnapshot, TypedDesiredResource,
@@ -1002,6 +1406,16 @@ mod tests {
                 summary: "configure the declared network interface".into(),
                 reversible: self.reversible.unwrap_or(true),
                 required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
+                target: TargetIdentity::new(
+                    ResourceKind::Network,
+                    _desired.id.clone(),
+                    format!("netdev:{}", _desired.spec.interface),
+                    TargetScope::NetworkInterface {
+                        name: _desired.spec.interface.clone(),
+                        ifindex: 2,
+                        namespace_inode: 11,
+                    },
+                ),
             })
         }
 
@@ -1017,7 +1431,12 @@ mod tests {
             let fail_apply = self.fail_apply;
             let mismatch_after_apply = self.mismatch_after_apply;
             Box::pin(async move {
-                assert!(context.idempotency_key.ends_with(":apply"));
+                assert!(context.idempotency_key.contains(":apply:"));
+                assert!(context.target.is_some());
+                assert!(context
+                    .host_context
+                    .as_ref()
+                    .is_some_and(HostExecutionContext::is_complete));
                 apply_count.fetch_add(1, Ordering::Relaxed);
                 if fail_apply {
                     return Err(HandlerError::new("injected apply failure"));
@@ -1050,7 +1469,8 @@ mod tests {
             let before = before.cloned();
             let fail_rollback = self.fail_rollback;
             Box::pin(async move {
-                assert!(context.idempotency_key.ends_with(":rollback"));
+                assert!(context.idempotency_key.contains(":rollback:"));
+                assert!(context.target.is_some());
                 rollback_count.fetch_add(1, Ordering::Relaxed);
                 if fail_rollback {
                     return Err(HandlerError::new("injected rollback failure"));
@@ -1059,6 +1479,120 @@ mod tests {
                 Ok(())
             })
         }
+    }
+
+    struct TestHostInspector;
+
+    impl HostInspector for TestHostInspector {
+        fn inspect(&self) -> Result<crate::host::HostIdentity, std::io::Error> {
+            Ok(crate::host::HostIdentity {
+                platform: "linux".into(),
+                kernel_release: "test-kernel".into(),
+            })
+        }
+
+        fn inspect_execution_context(&self) -> Result<HostExecutionContext, std::io::Error> {
+            Ok(test_host_context())
+        }
+
+        fn revalidate_target(
+            &self,
+            target: &TargetIdentity,
+            expected_host: &HostExecutionContext,
+        ) -> TargetValidation {
+            if target.validate().is_ok() && expected_host.is_complete() {
+                TargetValidation::verified(target, expected_host, "test target remains stable")
+            } else {
+                TargetValidation::unknown(target, expected_host, "test target cannot be verified")
+            }
+        }
+    }
+
+    fn test_engine<A>(
+        handlers: ResourceHandlerRegistry,
+        authorizer: A,
+        store: MemoryStore,
+    ) -> ReconcileEngine<MemoryStore>
+    where
+        A: ExecutionAuthorizer + 'static,
+    {
+        ReconcileEngine::with_host_inspector(
+            handlers,
+            authorizer,
+            store,
+            Arc::new(TestHostInspector),
+        )
+    }
+
+    fn test_host_context() -> HostExecutionContext {
+        HostExecutionContext {
+            platform: "linux".into(),
+            kernel_release: "test-kernel".into(),
+            boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
+            namespaces: vec![
+                NamespaceIdentity {
+                    kind: "mnt".into(),
+                    inode: 10,
+                },
+                NamespaceIdentity {
+                    kind: "net".into(),
+                    inode: 11,
+                },
+                NamespaceIdentity {
+                    kind: "pid".into(),
+                    inode: 12,
+                },
+            ],
+            cgroup_membership: Some("0::/".into()),
+            observed_at_unix_ms: 1,
+        }
+    }
+
+    struct FlippingTargetInspector {
+        calls: Arc<AtomicUsize>,
+        mismatch_on_call: usize,
+    }
+
+    impl HostInspector for FlippingTargetInspector {
+        fn inspect(&self) -> Result<crate::host::HostIdentity, std::io::Error> {
+            Ok(crate::host::HostIdentity {
+                platform: "linux".into(),
+                kernel_release: "test-kernel".into(),
+            })
+        }
+
+        fn inspect_execution_context(&self) -> Result<HostExecutionContext, std::io::Error> {
+            Ok(test_host_context())
+        }
+
+        fn revalidate_target(
+            &self,
+            target: &TargetIdentity,
+            expected_host: &HostExecutionContext,
+        ) -> TargetValidation {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == self.mismatch_on_call {
+                TargetValidation::mismatch(
+                    target,
+                    expected_host,
+                    "simulated target identity changed between authorization and execution",
+                )
+            } else {
+                TargetValidation::verified(target, expected_host, "test target remains stable")
+            }
+        }
+    }
+
+    fn test_engine_with_inspector<A>(
+        handlers: ResourceHandlerRegistry,
+        authorizer: A,
+        store: MemoryStore,
+        inspector: Arc<dyn HostInspector>,
+    ) -> ReconcileEngine<MemoryStore>
+    where
+        A: ExecutionAuthorizer + 'static,
+    {
+        ReconcileEngine::with_host_inspector(handlers, authorizer, store, inspector)
     }
 
     #[derive(Clone, Copy)]
@@ -1110,7 +1644,7 @@ mod tests {
         let store = MemoryStore::default();
         let handler = FakeNetworkHandler::default();
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired_resource()))
@@ -1126,7 +1660,53 @@ mod tests {
             OperationPhase::Committed
         );
         assert!(snapshot.operations.operations[0].after.is_some());
-        assert_eq!(snapshot.operations.operations[0].authorizations.len(), 3);
+        let authorizations = &snapshot.operations.operations[0].authorizations;
+        assert_eq!(authorizations.len(), 3);
+        assert!(authorizations[0].target_fingerprint.is_none());
+        assert!(authorizations[0].host_fingerprint.is_some());
+        assert!(authorizations[1].target_fingerprint.is_some());
+        assert!(authorizations[1].host_fingerprint.is_some());
+        assert_eq!(
+            authorizations[1].target_fingerprint,
+            authorizations[2].target_fingerprint
+        );
+        assert_eq!(
+            authorizations[1].host_fingerprint,
+            authorizations[2].host_fingerprint
+        );
+    }
+
+    #[tokio::test]
+    async fn revalidates_target_again_immediately_before_apply() {
+        let store = MemoryStore::default();
+        let handler = FakeNetworkHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let inspector = Arc::new(FlippingTargetInspector {
+            calls: Arc::clone(&calls),
+            mismatch_on_call: 2,
+        });
+        let engine = test_engine_with_inspector(
+            registry(handler),
+            AllowAllAuthorizer,
+            store.clone(),
+            inspector,
+        );
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired_resource()))
+            .await
+            .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("immediately before apply"));
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
     }
 
     #[tokio::test]
@@ -1134,7 +1714,7 @@ mod tests {
         let store = MemoryStore::default();
         let handler = FakeNetworkHandler::default();
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(registry(handler), ReadOnlyAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), ReadOnlyAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired_resource()))
@@ -1162,7 +1742,7 @@ mod tests {
         };
         let rollback_count = Arc::clone(&handler.rollback_count);
         let state = Arc::clone(&handler.observed);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired))
@@ -1187,7 +1767,7 @@ mod tests {
             ..FakeNetworkHandler::default()
         };
         let rollback_count = Arc::clone(&handler.rollback_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired_resource()))
@@ -1211,7 +1791,7 @@ mod tests {
             ..FakeNetworkHandler::default()
         };
         let rollback_count = Arc::clone(&handler.rollback_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
             .reconcile(std::slice::from_ref(&desired_resource()))
@@ -1231,7 +1811,7 @@ mod tests {
         let store = MemoryStore::default();
         let mut desired = desired_resource();
         desired.spec["shell"] = serde_json::json!("must never be interpreted");
-        let engine = ReconcileEngine::new(
+        let engine = test_engine(
             ResourceHandlerRegistry::default(),
             ReadOnlyAuthorizer,
             store.clone(),
@@ -1248,7 +1828,7 @@ mod tests {
     async fn missing_handler_is_visible_and_desired_state_remains_recoverable() {
         let store = MemoryStore::default();
         let desired = desired_resource();
-        let engine = ReconcileEngine::new(
+        let engine = test_engine(
             ResourceHandlerRegistry::default(),
             ReadOnlyAuthorizer,
             store.clone(),
@@ -1268,7 +1848,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupted_apply_is_completed_from_observed_state_without_reapplying() {
+    async fn legacy_interrupted_apply_without_target_identity_fails_closed() {
         let store = MemoryStore::default();
         let desired = desired_resource();
         let operation_id = operation_id(&desired);
@@ -1298,15 +1878,59 @@ mod tests {
             ..FakeNetworkHandler::default()
         };
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine.recover().await.unwrap();
 
-        assert_eq!(report.unchanged, 1);
+        assert_eq!(report.unchanged, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("target-scoped execution plan"));
         assert_eq!(apply_count.load(Ordering::Relaxed), 0);
         assert_eq!(
             store.snapshot().operations.operations[0].phase,
-            OperationPhase::Committed
+            OperationPhase::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_interrupted_plan_without_target_identity_fails_closed() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let operation_id = operation_id(&desired);
+        let mut pending = RuntimeOperation::for_resource(
+            operation_id.clone(),
+            operation_id,
+            desired.id.clone(),
+            desired.kind,
+            desired.revision,
+            None,
+        );
+        pending.phase = OperationPhase::Applying;
+        pending.plan = Some(crate::transaction::OperationPlanRecord {
+            summary: "legacy plan without a target".into(),
+            reversible: true,
+            required_host_capabilities: Vec::new(),
+            target: None,
+            host_context: None,
+        });
+        let mut snapshot = RuntimeSnapshot::default();
+        snapshot.desired.insert(desired.id.clone(), desired.clone());
+        snapshot.operations.record(pending);
+        store.seed(snapshot).await;
+
+        let handler = FakeNetworkHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
+
+        let report = engine.recover().await.unwrap();
+
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("target-scoped identity"));
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
         );
     }
 
@@ -1328,7 +1952,7 @@ mod tests {
 
         let handler = FakeNetworkHandler::default();
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store);
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store);
 
         let report = engine.recover().await.unwrap();
 

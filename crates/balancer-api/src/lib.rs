@@ -222,6 +222,7 @@ async fn host_runtime_capabilities(State(api): State<Arc<Api>>) -> impl IntoResp
     let status = runtime_status(&api);
     Json(json!({
         "host_capabilities": status.host_capabilities,
+        "host_execution_context": status.host_execution_context,
         "handlers": status.handler_capabilities,
         "availability": status.handler_availability
     }))

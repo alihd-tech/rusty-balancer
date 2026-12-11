@@ -1,6 +1,6 @@
 # Host runtime architecture
 
-Rusty Balancer combines an independently usable networking data plane with a host-independent desired-state runtime and a read-only Linux inspection adapter. P0.4 connected the runtime to the process lifecycle. P0.5 establishes typed resource schemas, handler registration, authorization, idempotent operation identity, verification, and rollback contracts. No privileged host mutation is enabled by the standalone CLI.
+Rusty Balancer combines an independently usable networking data plane with a host-independent desired-state runtime and a read-only Linux inspection adapter. P0.4 connected the runtime to the process lifecycle. P0.5 establishes typed resource schemas, handler registration, authorization, idempotent operation identity, verification, and rollback contracts. P0.6 adds evidence-backed host capability discovery and fail-closed admission. P0.7 binds execution plans to exact host and target identities and revalidates them immediately before side effects. No privileged host mutation is enabled by the standalone CLI.
 
 ## Responsibility boundaries
 
@@ -20,7 +20,7 @@ The host adapter implements the runtime contract. The runtime does not depend on
 - balancer-cli composes rusty-runtime and rusty-host-linux with the networking application.
 - balancer-api reads the runtime status contract to expose lifecycle and readiness separately from data-plane readiness.
 
-The HostInspector trait and HostIdentity model are defined by rusty-runtime. LinuxHost implements that interface. Linux-only capability and inventory details remain owned by rusty-host-linux. There is no dependency from the runtime back to the Linux adapter.
+The HostInspector trait, HostIdentity, HostExecutionContext, TargetIdentity and TargetScope models are defined by rusty-runtime. LinuxHost implements host-context capture and target revalidation without exposing Linux syscalls to the runtime. Linux-only procfs/sysfs inspection remains owned by rusty-host-linux. There is no dependency from the runtime back to the Linux adapter.
 
 ## Capability evidence and execution admission
 
@@ -36,12 +36,28 @@ An effective Linux capability bit is scoped to the current process and its user 
 
 The runtime refreshes host evidence before each reconciliation. A failed refresh yields unknown evidence, so the capability gate denies operations that depend on it. Handler availability is separately reported as `available`, `unsupported`, `unavailable`, or `degraded`; this inventory does not grant authorization. The default CLI remains read-only and registers no mutating handlers.
 
+## Target-scoped execution context and revalidation
+
+P0.7 adds a second admission boundary beyond host capability checks:
+
+1. **Host execution context:** capture the boot ID, kernel identity, current namespace inodes, cgroup membership and observation time. Its stable fingerprint excludes observation time but binds the host boot and namespace identities.
+2. **Target identity:** every execution plan names the logical resource, a bounded locator, a typed target scope and a descriptor fingerprint. Supported scope contracts are host, network interface (name + ifindex + network-namespace inode), process (PID + start-time ticks + namespace set), cgroup (path + device + inode), and systemd unit (unit + optional invocation ID).
+3. **Authorization binding:** the authorization request and handler OperationContext carry the same target and captured host context. Apply and rollback are denied if either is missing, malformed, or does not match the desired resource.
+4. **Persisted recovery binding:** the operation journal persists the target identity and host context with the plan. Legacy in-flight operations without those fields are not resumed with a guessed target; they fail closed and require explicit reconciliation.
+5. **Immediate revalidation:** the engine validates the target after planning, then repeats the check after persisting the Applying phase and immediately before calling the handler. Rollback follows the same pattern. Target fingerprints are incorporated into action idempotency keys.
+
+The Linux adapter revalidates host boot and namespace identity, network-interface ifindex within the expected network namespace, process start time and namespace set (preventing PID-reuse confusion), and cgroup path/device/inode. A systemd unit currently returns `unknown`: a directory or unit-file name is not authoritative proof of the active unit invocation, so service mutations remain blocked until a service-manager adapter can provide that evidence.
+
+Target validation reduces stale-target and PID/interface-reuse risks but cannot eliminate the final time-of-check/time-of-use window between a userspace check and a kernel side effect. A future mutating handler must use the narrowest available kernel handle, hold appropriate resource locks, revalidate again at its syscall boundary, and treat any changed identity as a hard failure. A target descriptor is not itself a privilege grant.
+
+No concrete mutating handler is registered. The default CLI remains read-only, and unsupported or unknown target evidence never authorizes an operation.
+
 ## Bootstrap and startup ordering
 
 The CLI completes host-runtime bootstrap before binding network listeners:
 
 1. Parse and validate the full TOML configuration, including runtime.state_file.
-2. Construct LinuxHost and inspect host identity on a blocking worker so procfs access does not block the async executor.
+2. Construct LinuxHost and inspect host identity, capability evidence, and the host execution context on a blocking worker so procfs/sysfs access does not block the async executor.
 3. Construct FileStateStore using the configured state path. Existing snapshots are decoded through the versioned schema and legacy migration path.
 4. Construct one ReconcileEngine inside RuntimeLifecycle and call recover() against the persisted desired resources.
 5. Publish the resulting host-runtime phase and recovery summary.
@@ -71,8 +87,8 @@ RuntimeLifecycle owns the single reconciliation engine and exposes a shared, rea
 The authenticated management API exposes:
 
 - GET /v1/status: existing data-plane status plus a host_runtime object.
-- GET /v1/host-runtime: host identity, lifecycle phase, recovery counts, registered handler capabilities, and fatal error if present.
-- GET /v1/host-runtime/capabilities: the registered resource handlers, schema versions, observe/apply/rollback support, and declared host capabilities.
+- GET /v1/host-runtime: host identity, captured host execution context, lifecycle phase, recovery counts, registered handler capabilities, and fatal error if present.
+- GET /v1/host-runtime/capabilities: host capability evidence, the captured host execution context, registered resource handlers, schema versions, observe/apply/rollback support, and declared host capabilities.
 - GET /health/host-runtime: HTTP 200 only while the host runtime is ready; otherwise HTTP 503.
 - GET /health/ready: remains the data-plane readiness check. It is not coupled to host-runtime readiness.
 
@@ -95,7 +111,7 @@ Each resource kind has a strict schema-v1 specification with unknown-field rejec
 
 These schemas describe the contract; they do not enable the corresponding Linux operation. A handler is registered against one typed specification through TypedResourceHandler. The registry rejects duplicate resource kinds, schema-version mismatches, handlers without observation support, and inconsistent rollback capabilities. Its capability inventory is exposed through the authenticated management API and RuntimeStatus.
 
-A handler must declare its observe/apply/rollback support and required host capabilities. The execution authorizer receives the principal, action, resource identity, revision, and required host capabilities for every observation or mutation request. The default process authorizer is read-only. No generic shell or command-execution handler exists, and no netlink, nftables, namespace, cgroup, service, or process mutation is enabled by this release. No root privilege is requested by the data plane.
+A handler must declare its observe/apply/rollback support and required host capabilities. Each execution plan must also provide a validated TargetIdentity bound to the desired resource. The execution authorizer receives the principal, action, resource identity, revision, required host capabilities, target identity, and captured host execution context for every mutation request. The default process authorizer is read-only. No generic shell or command-execution handler exists, and no netlink, nftables, namespace, cgroup, service, or process mutation is enabled by this release. No root privilege is requested by the data plane.
 
 If a snapshot contains valid desired resources for which no handler is registered, recovery records a visible failure and the host runtime becomes degraded. Invalid typed specifications are rejected before they enter desired state. The independent networking data plane can remain available while host-runtime recovery is degraded.
 
@@ -106,18 +122,18 @@ The ReconcileEngine uses the StateStore and the typed handler registry:
 1. Validate resource identity, nonzero revision, resource-kind schema, and all kind-specific constraints. Unknown fields and mismatched spec shapes are rejected before desired state is persisted.
 2. Resolve exactly one handler for the resource kind. Missing handlers are reported as failures; they are never treated as successful no-ops.
 3. Authorize observation, then capture the current observed state.
-4. Ask the handler for an execution plan. The plan declares reversibility and any additional host capabilities required.
-5. Authorize Apply with the principal, resource identity, revision, and the union of handler/plan host capabilities.
-6. Persist a stable operation ID, action-scoped idempotency key, authorization record, and pre-change observation before invoking the handler.
-7. Invoke apply, then independently observe the host again. The handler's return value is not accepted as proof of success.
+4. Ask the handler for an execution plan. The plan declares reversibility, additional host capabilities, and a typed target identity.
+5. Bind the plan to a complete host execution context and revalidate the exact target. Authorize Apply with the principal, resource identity, revision, target, host context, and the union of handler/plan host capabilities.
+6. Persist a stable operation ID, target-bound action idempotency key, target identity, captured host context, authorization record, and pre-change observation before invoking the handler.
+7. Revalidate the target again after persistence and immediately before invoking apply. Then independently observe the host again. The handler's return value is not accepted as proof of success.
 8. If apply or verification fails, request rollback authorization when the plan is reversible and the handler declares rollback support. Persist the RollingBack phase, invoke rollback against the captured pre-change state, and independently observe the restored state.
 9. Persist the terminal Committed, RolledBack, or Failed outcome.
 
-Operation IDs are deterministic for a resource kind, resource ID, desired revision, and desired-spec fingerprint. Apply and rollback receive distinct idempotency keys derived from that operation ID. A handler must make each action idempotent for the supplied key. The operation record captures whether the approved plan permits rollback, the pre-change observation, and each authorization grant with principal, policy, action, and grant time. Rollback is attempted only when both the persisted plan and handler capability declare it supported.
+Operation IDs are deterministic for a resource kind, resource ID, desired revision, and desired-spec fingerprint. Apply and rollback receive distinct idempotency keys derived from that operation ID and the target fingerprint. The target identity and host execution context are persisted with the execution plan so recovery cannot silently retarget an interrupted operation. A handler must make each action idempotent for the supplied key. The operation record captures whether the approved plan permits rollback, the pre-change observation, and each authorization grant with principal, policy, action, and grant time. Rollback is attempted only when both the persisted plan and handler capability declare it supported.
 
 The snapshot generation increments for every persisted transition. FileStateStore writes a schema-v1 envelope; additive operation fields have serde defaults so earlier snapshots remain readable. Pre-envelope JSON snapshots are upgraded on first load. Unsupported future schemas are rejected without overwriting the state file.
 
-Call ReconcileEngine::recover() once during process bootstrap. If an operation was interrupted after its pre-apply state was persisted, recovery first re-observes the resource. If the desired state is already present, the pending operation is finalized without reapplying. Otherwise, an interrupted apply is resumed with the same operation identity and idempotency key. An interrupted rollback is resumed against its captured pre-change observation. Terminal Failed or RolledBack outcomes are surfaced for explicit reconciliation instead of being retried on every process boot. This remains at-least-once execution with handler-enforced idempotency, not exactly-once execution.
+Call ReconcileEngine::recover() once during process bootstrap. If an operation was interrupted after its pre-apply state was persisted, recovery first re-observes the resource. If the desired state is already present, the pending operation is finalized without reapplying. Otherwise, an interrupted apply is resumed only if its persisted target identity and host execution context still revalidate; otherwise it is failed closed for explicit reconciliation. An interrupted rollback is resumed against its captured pre-change observation and the same target identity. Legacy in-flight plans without target/context fields are never resumed with inferred values. Terminal Failed or RolledBack outcomes are surfaced for explicit reconciliation instead of being retried on every process boot. This remains at-least-once execution with handler-enforced idempotency, not exactly-once execution.
 
 A submitted batch is **upsert-only**. Resources omitted from a batch are retained; omission does not request deletion. The operation journal upserts by stable operation ID, retains in-flight operations, and prunes the oldest terminal outcomes beyond 1,024 entries.
 
@@ -130,10 +146,13 @@ The Linux adapter currently provides read-only inspection:
 - Kernel release and process architecture information.
 - Network interface inventory and byte counters from procfs.
 - cgroup v2 mount and process membership inspection.
-- Per-process namespace inode inspection.
+- Per-process namespace inode and PID start-time inspection.
+- Host boot ID and current namespace-set identity.
+- Network-interface ifindex and cgroup filesystem identity revalidation.
 - nftables kernel-module availability detection.
+- Systemd unit targets are reported as unknown until an authoritative active-invocation source is integrated.
 
-The runtime-owned HostInspector contract currently exposes platform identity and kernel release. Linux-specific capability and inventory details remain in the adapter rather than leaking into the host-independent runtime. These operations do not mutate host networking, firewall, namespaces, or cgroups.
+The runtime-owned HostInspector contract exposes platform identity, a host-independent execution-context snapshot, and target revalidation outcomes. Linux-specific procfs/sysfs details remain in the adapter rather than leaking into the host-independent runtime. These operations do not mutate host networking, firewall, namespaces, or cgroups.
 
 ## Shutdown and cancellation
 
