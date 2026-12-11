@@ -183,7 +183,10 @@ impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         let snapshot = self.gate.snapshot();
         if !request.supported_platforms.is_empty()
-            && !request.supported_platforms.iter().any(|platform| platform == &snapshot.platform)
+            && !request
+                .supported_platforms
+                .iter()
+                .any(|platform| platform == &snapshot.platform)
         {
             return Err(AuthorizationError::new(format!(
                 "handler does not support host platform {}",
