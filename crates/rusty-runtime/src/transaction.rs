@@ -1,24 +1,61 @@
+use crate::model::{ObservedResource, ResourceId, ResourceKind};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationPhase {
     Planned,
+    Authorized,
     Applying,
-    Committed,
+    Verifying,
     RollingBack,
     RolledBack,
+    Committed,
     Failed,
+}
+
+impl OperationPhase {
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::RolledBack | Self::Committed | Self::Failed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationAction {
+    Observe,
+    Apply,
+    Rollback,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OperationAuthorization {
+    pub principal_id: String,
+    pub policy_id: String,
+    pub action: OperationAction,
+    pub granted_unix_ms: u128,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeOperation {
     pub id: String,
+    #[serde(default)]
+    pub resource_id: Option<ResourceId>,
+    #[serde(default)]
+    pub kind: Option<ResourceKind>,
     pub revision: u64,
+    #[serde(default)]
+    pub idempotency_key: String,
     pub phase: OperationPhase,
     pub started_unix_ms: u128,
     pub detail: Option<String>,
+    #[serde(default)]
+    pub authorizations: Vec<OperationAuthorization>,
+    #[serde(default)]
+    pub before: Option<ObservedResource>,
+    #[serde(default)]
+    pub after: Option<ObservedResource>,
 }
 
 impl RuntimeOperation {
@@ -30,11 +67,33 @@ impl RuntimeOperation {
 
         Self {
             id: id.into(),
+            resource_id: None,
+            kind: None,
             revision,
+            idempotency_key: String::new(),
             phase: OperationPhase::Planned,
             started_unix_ms,
             detail: None,
+            authorizations: Vec::new(),
+            before: None,
+            after: None,
         }
+    }
+
+    pub fn for_resource(
+        id: impl Into<String>,
+        idempotency_key: impl Into<String>,
+        resource_id: ResourceId,
+        kind: ResourceKind,
+        revision: u64,
+        before: Option<ObservedResource>,
+    ) -> Self {
+        let mut operation = Self::new(id, revision);
+        operation.idempotency_key = idempotency_key.into();
+        operation.resource_id = Some(resource_id);
+        operation.kind = Some(kind);
+        operation.before = before;
+        operation
     }
 }
 
@@ -45,10 +104,30 @@ pub struct OperationJournal {
 
 impl OperationJournal {
     pub fn record(&mut self, operation: RuntimeOperation) {
-        self.operations.push(operation);
-        if self.operations.len() > 1024 {
-            self.operations.drain(..self.operations.len() - 1024);
+        if let Some(existing) = self
+            .operations
+            .iter_mut()
+            .find(|existing| existing.id == operation.id)
+        {
+            *existing = operation;
+        } else {
+            self.operations.push(operation);
         }
+
+        while self.operations.len() > 1024 {
+            let Some(index) = self
+                .operations
+                .iter()
+                .position(|operation| operation.phase.is_terminal())
+            else {
+                break;
+            };
+            self.operations.remove(index);
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&RuntimeOperation> {
+        self.operations.iter().find(|operation| operation.id == id)
     }
 }
 
@@ -57,7 +136,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn journal_retains_only_the_most_recent_operations() {
+    fn journal_updates_existing_operation_instead_of_duplicating_it() {
+        let mut journal = OperationJournal::default();
+        let mut operation = RuntimeOperation::new("stable-operation", 4);
+        journal.record(operation.clone());
+        operation.phase = OperationPhase::Applying;
+        journal.record(operation);
+
+        assert_eq!(journal.operations.len(), 1);
+        assert_eq!(journal.operations[0].phase, OperationPhase::Applying);
+    }
+
+    #[test]
+    fn journal_retains_only_the_most_recent_terminal_operations() {
         let mut journal = OperationJournal::default();
         for revision in 0..1025 {
             journal.record(RuntimeOperation::new(format!("op-{revision}"), revision));
@@ -66,5 +157,35 @@ mod tests {
         assert_eq!(journal.operations.len(), 1024);
         assert_eq!(journal.operations[0].revision, 1);
         assert_eq!(journal.operations[1023].revision, 1024);
+    }
+
+    #[test]
+    fn journal_retains_in_flight_operations_when_pruning_terminal_entries() {
+        let mut journal = OperationJournal::default();
+        for revision in 0..1024 {
+            journal.record(RuntimeOperation::new(format!("op-{revision}"), revision));
+        }
+        let mut pending = RuntimeOperation::new("pending", 2048);
+        pending.phase = OperationPhase::Applying;
+        journal.record(pending);
+
+        assert_eq!(journal.operations.len(), 1024);
+        assert!(journal.get("pending").is_some());
+    }
+
+    #[test]
+    fn old_journal_entries_deserialize_with_new_optional_fields() {
+        let operation: RuntimeOperation = serde_json::from_value(serde_json::json!({
+            "id": "old-operation",
+            "revision": 4,
+            "phase": "committed",
+            "started_unix_ms": 4000,
+            "detail": null
+        }))
+        .unwrap();
+
+        assert!(operation.resource_id.is_none());
+        assert!(operation.authorizations.is_empty());
+        assert!(operation.before.is_none());
     }
 }

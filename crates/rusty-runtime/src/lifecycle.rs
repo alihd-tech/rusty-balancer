@@ -1,5 +1,8 @@
 use crate::{
-    engine::{ReconcileEngine, ReconcileReport, ResourceHandler},
+    engine::{ReconcileEngine, ReconcileReport},
+    handler::{
+        ExecutionAuthorizer, ExecutionPrincipal, ResourceHandlerCapabilities, ResourceHandlerRegistry,
+    },
     host::{HostIdentity, HostInspector},
     model::DesiredResource,
     store::{StateStore, StoreError},
@@ -48,6 +51,8 @@ pub struct RuntimeStatus {
     pub host: Option<HostIdentity>,
     pub recovery: Option<RecoverySummary>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub handler_capabilities: Vec<ResourceHandlerCapabilities>,
 }
 
 impl RuntimeStatus {
@@ -57,6 +62,7 @@ impl RuntimeStatus {
             host: None,
             recovery: None,
             error: None,
+            handler_capabilities: Vec::new(),
         }
     }
 }
@@ -66,11 +72,18 @@ pub struct RuntimeStatusHandle(Arc<RwLock<RuntimeStatus>>);
 
 impl RuntimeStatusHandle {
     pub fn new() -> Self {
+        Self::with_handler_capabilities(Vec::new())
+    }
+
+    pub fn with_handler_capabilities(
+        handler_capabilities: Vec<ResourceHandlerCapabilities>,
+    ) -> Self {
         Self(Arc::new(RwLock::new(RuntimeStatus {
             phase: RuntimePhase::Starting,
             host: None,
             recovery: None,
             error: None,
+            handler_capabilities,
         })))
     }
 
@@ -150,23 +163,26 @@ impl std::error::Error for RuntimeBootstrapError {
     }
 }
 
-pub struct RuntimeLifecycle<H, S> {
-    engine: ReconcileEngine<H, S>,
+pub struct RuntimeLifecycle<S> {
+    engine: ReconcileEngine<S>,
     status: RuntimeStatusHandle,
 }
 
-impl<H: ResourceHandler, S: StateStore> RuntimeLifecycle<H, S> {
+impl<S: StateStore> RuntimeLifecycle<S> {
     /// Inspect the host and recover persisted desired state before the caller
     /// declares its process ready or binds externally reachable listeners.
-    pub async fn bootstrap<I>(
+    pub async fn bootstrap<I, A>(
         inspector: I,
-        handler: H,
+        handlers: ResourceHandlerRegistry,
+        authorizer: A,
         store: S,
     ) -> Result<Self, RuntimeBootstrapError>
     where
         I: HostInspector + Send + 'static,
+        A: ExecutionAuthorizer + 'static,
     {
-        let status = RuntimeStatusHandle::new();
+        let status =
+            RuntimeStatusHandle::with_handler_capabilities(handlers.capabilities());
         status.set_phase(RuntimePhase::InspectingHost);
 
         let host = match tokio::task::spawn_blocking(move || inspector.inspect()).await {
@@ -183,7 +199,7 @@ impl<H: ResourceHandler, S: StateStore> RuntimeLifecycle<H, S> {
         status.set_host(host);
         status.set_phase(RuntimePhase::Recovering);
 
-        let engine = ReconcileEngine::new(handler, store);
+        let engine = ReconcileEngine::new(handlers, authorizer, store);
         match engine.recover().await {
             Ok(report) => {
                 status.set_recovery(RecoverySummary::from(&report));
@@ -205,13 +221,25 @@ impl<H: ResourceHandler, S: StateStore> RuntimeLifecycle<H, S> {
         self.status.clone()
     }
 
+    pub fn handler_capabilities(&self) -> Vec<ResourceHandlerCapabilities> {
+        self.engine.handler_capabilities()
+    }
+
     /// Reconcile new desired state through the same serialized engine used at startup.
     pub async fn reconcile(
         &self,
         desired: &[DesiredResource],
     ) -> Result<ReconcileReport, StoreError> {
+        self.reconcile_as(desired, ExecutionPrincipal::system()).await
+    }
+
+    pub async fn reconcile_as(
+        &self,
+        desired: &[DesiredResource],
+        principal: ExecutionPrincipal,
+    ) -> Result<ReconcileReport, StoreError> {
         self.status.set_phase(RuntimePhase::Reconciling);
-        match self.engine.reconcile(desired).await {
+        match self.engine.reconcile_as(desired, principal).await {
             Ok(report) => {
                 self.status.set_recovery(RecoverySummary::from(&report));
                 self.status.set_phase(if report.failed.is_empty() {
@@ -244,7 +272,17 @@ impl<H: ResourceHandler, S: StateStore> RuntimeLifecycle<H, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ObservedResource, ResourceId, ResourceKind, RuntimeSnapshot};
+    use crate::{
+        handler::{
+            AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionPlan,
+            HandlerError, HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerCapabilities,
+            TypedResourceHandler,
+        },
+        model::{
+            ObservedResource, ResourceId, ResourceKind, RuntimeSnapshot, ServiceSpec,
+            ServiceState, TypedDesiredResource,
+        },
+    };
     use std::{
         collections::BTreeMap,
         future::Future,
@@ -267,17 +305,30 @@ mod tests {
         fail_observe: bool,
     }
 
-    impl ResourceHandler for TestHandler {
+    impl TypedResourceHandler for TestHandler {
+        type Spec = ServiceSpec;
+
+        fn capabilities(&self) -> ResourceHandlerCapabilities {
+            ResourceHandlerCapabilities {
+                kind: ResourceKind::Service,
+                schema_version: ServiceSpec::SCHEMA_VERSION,
+                can_observe: true,
+                can_apply: true,
+                can_rollback: true,
+                required_host_capabilities: vec!["service.manager.read".into()],
+            }
+        }
+
         fn observe<'a>(
             &'a self,
-            desired: &'a DesiredResource,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>
-        {
+            desired: &'a TypedDesiredResource<Self::Spec>,
+            _context: &'a OperationContext,
+        ) -> HandlerFuture<'a, Option<ObservedResource>> {
             let fail = self.fail_observe;
             let id = desired.id.clone();
             Box::pin(async move {
                 if fail {
-                    Err("test observer unavailable".into())
+                    Err(HandlerError::new("test observer unavailable"))
                 } else {
                     Ok(Some(ObservedResource {
                         id,
@@ -290,20 +341,35 @@ mod tests {
             })
         }
 
+        fn plan(
+            &self,
+            _desired: &TypedDesiredResource<Self::Spec>,
+            _before: Option<&ObservedResource>,
+        ) -> Result<ExecutionPlan, HandlerError> {
+            Ok(ExecutionPlan {
+                summary: "test service plan".into(),
+                reversible: true,
+                required_host_capabilities: Vec::new(),
+            })
+        }
+
         fn apply<'a>(
             &'a self,
-            desired: &'a DesiredResource,
-        ) -> Pin<Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>> {
-            let id = desired.id.clone();
-            Box::pin(async move {
-                Ok(ObservedResource {
-                    id,
-                    kind: ResourceKind::Service,
-                    fingerprint: "test".into(),
-                    healthy: true,
-                    attributes: BTreeMap::new(),
-                })
-            })
+            _desired: &'a TypedDesiredResource<Self::Spec>,
+            _plan: &'a ExecutionPlan,
+            _before: Option<&'a ObservedResource>,
+            _context: &'a OperationContext,
+        ) -> HandlerFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn rollback<'a>(
+            &'a self,
+            _desired: &'a TypedDesiredResource<Self::Spec>,
+            _before: Option<&'a ObservedResource>,
+            _context: &'a OperationContext,
+        ) -> HandlerFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
         }
     }
 
@@ -329,12 +395,24 @@ mod tests {
         }
     }
 
+    fn service_registry(fail_observe: bool) -> ResourceHandlerRegistry {
+        let mut registry = ResourceHandlerRegistry::default();
+        registry
+            .register(TestHandler { fail_observe })
+            .unwrap();
+        registry
+    }
+
     fn desired() -> DesiredResource {
         DesiredResource {
             id: ResourceId("service:web".into()),
             kind: ResourceKind::Service,
             revision: 1,
-            spec: serde_json::json!({"command":"web"}),
+            spec: serde_json::json!({
+                "unit": "web.service",
+                "enabled": true,
+                "state": "running"
+            }),
         }
     }
 
@@ -342,9 +420,8 @@ mod tests {
     async fn bootstraps_host_and_marks_empty_runtime_ready() {
         let runtime = RuntimeLifecycle::bootstrap(
             TestInspector,
-            TestHandler {
-                fail_observe: false,
-            },
+            ResourceHandlerRegistry::default(),
+            ReadOnlyAuthorizer,
             MemoryStore::default(),
         )
         .await
@@ -353,6 +430,7 @@ mod tests {
         let status = runtime.status().snapshot();
         assert_eq!(status.phase, RuntimePhase::Ready);
         assert_eq!(status.host.unwrap().kernel_release, "test-kernel");
+        assert!(status.handler_capabilities.is_empty());
         assert_eq!(
             status.recovery,
             Some(RecoverySummary {
@@ -377,13 +455,18 @@ mod tests {
             snapshot.desired.insert(desired.id.clone(), desired);
         }
 
-        let runtime =
-            RuntimeLifecycle::bootstrap(TestInspector, TestHandler { fail_observe: true }, store)
-                .await
-                .unwrap();
+        let runtime = RuntimeLifecycle::bootstrap(
+            TestInspector,
+            service_registry(true),
+            ReadOnlyAuthorizer,
+            store,
+        )
+        .await
+        .unwrap();
 
         let status = runtime.status().snapshot();
         assert_eq!(status.phase, RuntimePhase::Degraded);
         assert_eq!(status.recovery.unwrap().failed, 1);
+        assert_eq!(status.handler_capabilities.len(), 1);
     }
 }

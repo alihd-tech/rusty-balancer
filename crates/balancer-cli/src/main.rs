@@ -83,7 +83,8 @@ async fn serve(
     let state_file = config.runtime.state_file.clone();
     let runtime = rusty_runtime::RuntimeLifecycle::bootstrap(
         rusty_host_linux::LinuxHost::default(),
-        runtime::ReadOnlyResourceHandler,
+        runtime::registry(),
+        rusty_runtime::ReadOnlyAuthorizer,
         rusty_runtime::FileStateStore::new(state_file.clone())?,
     )
     .await

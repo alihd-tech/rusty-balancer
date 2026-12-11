@@ -1,12 +1,13 @@
 use crate::transaction::OperationJournal;
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use ipnet::IpNet;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Component, PathBuf},
+};
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ResourceId(pub String);
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {
     Network,
@@ -17,12 +18,484 @@ pub enum ResourceKind {
     RuntimeConfig,
 }
 
+impl ResourceKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::FirewallPolicy => "firewall_policy",
+            Self::Service => "service",
+            Self::Process => "process",
+            Self::ProxyRoute => "proxy_route",
+            Self::RuntimeConfig => "runtime_config",
+        }
+    }
+}
+
+impl fmt::Display for ResourceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ResourceId(pub String);
+
+impl ResourceId {
+    pub fn validate(&self) -> Result<(), String> {
+        let value = self.0.as_str();
+        let valid = !value.is_empty()
+            && value.len() <= 128
+            && value.as_bytes()[0].is_ascii_alphanumeric()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b":._-".contains(&byte))
+            && !value.ends_with(':')
+            && !value.contains("::");
+        if valid {
+            Ok(())
+        } else {
+            Err("resource ID must be 1..=128 ASCII letters, digits, ':', '.', '_' or '-' and must not contain empty namespace segments".into())
+        }
+    }
+}
+
+pub trait ResourceSpecType: DeserializeOwned + Serialize + Clone + Send + Sync + 'static {
+    const KIND: ResourceKind;
+    const SCHEMA_VERSION: u32 = 1;
+
+    fn validate(&self) -> Result<(), String>;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResourceSpec {
+    Network(NetworkSpec),
+    FirewallPolicy(FirewallPolicySpec),
+    Service(ServiceSpec),
+    Process(ProcessSpec),
+    ProxyRoute(ProxyRouteSpec),
+    RuntimeConfig(RuntimeConfigSpec),
+}
+
+impl ResourceSpec {
+    pub fn decode(kind: ResourceKind, value: &serde_json::Value) -> Result<Self, ResourceValidationError> {
+        macro_rules! decode {
+            ($type:ty, $variant:ident) => {{
+                let spec: $type = serde_json::from_value(value.clone()).map_err(|error| {
+                    ResourceValidationError::new(kind, format!("invalid {} specification: {error}", kind))
+                })?;
+                spec.validate().map_err(|message| ResourceValidationError::new(kind, message))?;
+                Ok(Self::$variant(spec))
+            }};
+        }
+
+        match kind {
+            ResourceKind::Network => decode!(NetworkSpec, Network),
+            ResourceKind::FirewallPolicy => decode!(FirewallPolicySpec, FirewallPolicy),
+            ResourceKind::Service => decode!(ServiceSpec, Service),
+            ResourceKind::Process => decode!(ProcessSpec, Process),
+            ResourceKind::ProxyRoute => decode!(ProxyRouteSpec, ProxyRoute),
+            ResourceKind::RuntimeConfig => decode!(RuntimeConfigSpec, RuntimeConfig),
+        }
+    }
+
+    pub const fn kind(&self) -> ResourceKind {
+        match self {
+            Self::Network(_) => ResourceKind::Network,
+            Self::FirewallPolicy(_) => ResourceKind::FirewallPolicy,
+            Self::Service(_) => ResourceKind::Service,
+            Self::Process(_) => ResourceKind::Process,
+            Self::ProxyRoute(_) => ResourceKind::ProxyRoute,
+            Self::RuntimeConfig(_) => ResourceKind::RuntimeConfig,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResourceValidationError {
+    pub kind: ResourceKind,
+    pub message: String,
+}
+
+impl ResourceValidationError {
+    fn new(kind: ResourceKind, message: String) -> Self {
+        Self { kind, message }
+    }
+}
+
+impl fmt::Display for ResourceValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} resource: {}", self.kind, self.message)
+    }
+}
+
+impl std::error::Error for ResourceValidationError {}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkSpec {
+    pub interface: String,
+    #[serde(default)]
+    pub addresses: Vec<IpNet>,
+    pub mtu: Option<u32>,
+}
+
+impl ResourceSpecType for NetworkSpec {
+    const KIND: ResourceKind = ResourceKind::Network;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.interface.is_empty()
+            || self.interface.len() > 15
+            || !self
+                .interface
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+        {
+            return Err("interface must be a valid Linux interface name of at most 15 ASCII characters".into());
+        }
+        if self.addresses.is_empty() && self.mtu.is_none() {
+            return Err("network specification must declare at least one address or an MTU".into());
+        }
+        if let Some(mtu) = self.mtu {
+            if !(576..=65_535).contains(&mtu) {
+                return Err("MTU must be between 576 and 65535".into());
+            }
+        }
+        let mut addresses = self.addresses.clone();
+        addresses.sort();
+        addresses.dedup();
+        if addresses.len() != self.addresses.len() {
+            return Err("network addresses must not contain duplicates".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressFamily {
+    Ipv4,
+    Ipv6,
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirewallAction {
+    Accept,
+    Drop,
+    Reject,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportProtocol {
+    Tcp,
+    Udp,
+    Icmp,
+    Icmpv6,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirewallRule {
+    pub action: FirewallAction,
+    pub source: Option<IpNet>,
+    pub destination: Option<IpNet>,
+    pub protocol: Option<TransportProtocol>,
+    pub destination_port: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirewallPolicySpec {
+    pub family: AddressFamily,
+    pub table: String,
+    pub chain: String,
+    pub default_action: FirewallAction,
+    #[serde(default)]
+    pub rules: Vec<FirewallRule>,
+}
+
+impl ResourceSpecType for FirewallPolicySpec {
+    const KIND: ResourceKind = ResourceKind::FirewallPolicy;
+
+    fn validate(&self) -> Result<(), String> {
+        if !valid_identifier(&self.table, 32) || !valid_identifier(&self.chain, 32) {
+            return Err("firewall table and chain must be 1..=32 ASCII identifier characters".into());
+        }
+        for (index, rule) in self.rules.iter().enumerate() {
+            for network in [rule.source, rule.destination].into_iter().flatten() {
+                let matches_family = match self.family {
+                    AddressFamily::Ipv4 => network.addr().is_ipv4(),
+                    AddressFamily::Ipv6 => network.addr().is_ipv6(),
+                    AddressFamily::Any => true,
+                };
+                if !matches_family {
+                    return Err(format!("firewall rule {index} address family does not match the policy"));
+                }
+            }
+            if let Some(port) = rule.destination_port {
+                if port == 0 || !matches!(rule.protocol, Some(TransportProtocol::Tcp | TransportProtocol::Udp)) {
+                    return Err(format!("firewall rule {index} destination_port requires TCP or UDP and a nonzero port"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceState {
+    Running,
+    Stopped,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceSpec {
+    pub unit: String,
+    pub enabled: bool,
+    pub state: ServiceState,
+}
+
+impl ResourceSpecType for ServiceSpec {
+    const KIND: ResourceKind = ResourceKind::Service;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.unit.is_empty()
+            || self.unit.len() > 255
+            || !self
+                .unit
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.@:-".contains(&byte))
+        {
+            return Err("service unit must be a non-empty unit name without paths or whitespace".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessState {
+    Running,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartPolicy {
+    Never,
+    OnFailure,
+    Always,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessSpec {
+    pub executable: PathBuf,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub environment: BTreeMap<String, String>,
+    pub working_directory: Option<PathBuf>,
+    pub state: ProcessState,
+    pub restart_policy: RestartPolicy,
+}
+
+impl ResourceSpecType for ProcessSpec {
+    const KIND: ResourceKind = ResourceKind::Process;
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.executable.is_absolute()
+            || self.executable.components().any(|part| matches!(part, Component::ParentDir))
+        {
+            return Err("process executable must be an absolute path without parent-directory components".into());
+        }
+        if let Some(directory) = &self.working_directory {
+            if !directory.is_absolute()
+                || directory.components().any(|part| matches!(part, Component::ParentDir))
+            {
+                return Err("process working_directory must be an absolute path without parent-directory components".into());
+            }
+        }
+        for key in self.environment.keys() {
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                || key.as_bytes()[0].is_ascii_digit()
+            {
+                return Err(format!("invalid process environment variable name: {key}"));
+            }
+        }
+        if self.args.len() > 256 || self.environment.len() > 128 {
+            return Err("process arguments or environment exceed the supported entry limit".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadBalancingAlgorithm {
+    RoundRobin,
+    WeightedRoundRobin,
+    LeastConnections,
+    ConsistentHash,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyRouteSpec {
+    pub host: String,
+    pub path_prefix: String,
+    pub upstreams: Vec<String>,
+    pub algorithm: LoadBalancingAlgorithm,
+}
+
+impl ResourceSpecType for ProxyRouteSpec {
+    const KIND: ResourceKind = ResourceKind::ProxyRoute;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.host.is_empty()
+            || self.host.len() > 253
+            || self.host.chars().any(|ch| matches!(ch, '/' | '@' | '?' | '#'))
+            || self.host.bytes().any(|byte| byte.is_ascii_whitespace())
+        {
+            return Err("proxy route host must be a hostname or IP literal without a port, path, or credentials".into());
+        }
+        if !self.path_prefix.starts_with('/')
+            || self.path_prefix.chars().any(|ch| matches!(ch, '?' | '#'))
+            || self.path_prefix.split('/').any(|segment| segment == "..")
+        {
+            return Err("proxy route path_prefix must be an absolute path without query, fragment, or parent segments".into());
+        }
+        if self.upstreams.is_empty() || self.upstreams.len() > 64 {
+            return Err("proxy route must declare between 1 and 64 upstreams".into());
+        }
+        for upstream in &self.upstreams {
+            if !valid_upstream(upstream) {
+                return Err(format!("upstream must be an absolute HTTP or HTTPS URI without credentials: {upstream}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum RuntimeConfigValue {
+    String(String),
+    Integer(i64),
+    Boolean(bool),
+    StringList(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeConfigSpec {
+    pub key: String,
+    pub value: RuntimeConfigValue,
+}
+
+impl ResourceSpecType for RuntimeConfigSpec {
+    const KIND: ResourceKind = ResourceKind::RuntimeConfig;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.key.is_empty()
+            || self.key.len() > 128
+            || !self.key
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(&byte))
+            || !self.key.as_bytes()[0].is_ascii_lowercase()
+        {
+            return Err("runtime configuration key must be a dotted lowercase identifier".into());
+        }
+        if let RuntimeConfigValue::StringList(values) = &self.value {
+            if values.len() > 256 {
+                return Err("runtime configuration string list exceeds 256 entries".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_identifier(value: &str, max_len: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_len
+        && value.as_bytes()[0].is_ascii_alphabetic()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+fn valid_upstream(value: &str) -> bool {
+    let Some((scheme, remainder)) = value.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme, "http" | "https") || remainder.is_empty() {
+        return false;
+    }
+    let authority = remainder
+        .split(|ch| matches!(ch, '/' | '?' | '#'))
+        .next()
+        .unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !authority.bytes().any(|byte| byte.is_ascii_whitespace())
+        && !value.contains('#')
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TypedDesiredResource<S> {
+    pub id: ResourceId,
+    pub revision: u64,
+    pub spec: S,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DesiredResource {
     pub id: ResourceId,
     pub kind: ResourceKind,
     pub revision: u64,
     pub spec: serde_json::Value,
+}
+
+impl DesiredResource {
+    pub fn validate(&self) -> Result<ResourceSpec, ResourceValidationError> {
+        self.id
+            .validate()
+            .map_err(|message| ResourceValidationError::new(self.kind, message))?;
+        if self.revision == 0 {
+            return Err(ResourceValidationError::new(
+                self.kind,
+                "desired resource revision must be greater than zero".into(),
+            ));
+        }
+        ResourceSpec::decode(self.kind, &self.spec)
+    }
+
+    pub fn typed<S: ResourceSpecType>(&self) -> Result<TypedDesiredResource<S>, ResourceValidationError> {
+        if self.kind != S::KIND {
+            return Err(ResourceValidationError::new(
+                self.kind,
+                format!("handler expects {} resources", S::KIND),
+            ));
+        }
+        let spec: S = serde_json::from_value(self.spec.clone()).map_err(|error| {
+            ResourceValidationError::new(self.kind, format!("invalid {} specification: {error}", self.kind))
+        })?;
+        spec.validate()
+            .map_err(|message| ResourceValidationError::new(self.kind, message))?;
+        Ok(TypedDesiredResource {
+            id: self.id.clone(),
+            revision: self.revision,
+            spec,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +526,84 @@ mod tests {
         let encoded = serde_json::to_string(&id).unwrap();
 
         assert_eq!(serde_json::from_str::<ResourceId>(&encoded).unwrap(), id);
+        assert!(id.validate().is_ok());
+    }
+
+    #[test]
+    fn typed_specs_reject_unknown_fields_and_kind_mismatches() {
+        let unknown = serde_json::json!({
+            "interface": "eth0",
+            "addresses": ["192.0.2.1/24"],
+            "mtu": 1500,
+            "shell": "rm -rf /"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Network, &unknown).is_err());
+
+        let valid = serde_json::json!({
+            "interface": "eth0",
+            "addresses": ["192.0.2.1/24"],
+            "mtu": 1500
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Network, &valid).is_ok());
+        assert!(ResourceSpec::decode(ResourceKind::Service, &valid).is_err());
+    }
+
+    #[test]
+    fn process_spec_requires_absolute_executable_and_rejects_shell_field() {
+        let relative = serde_json::json!({
+            "executable": "bin/server",
+            "args": [],
+            "environment": {},
+            "working_directory": null,
+            "state": "running",
+            "restart_policy": "on_failure"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Process, &relative).is_err());
+
+        let absolute = serde_json::json!({
+            "executable": "/usr/bin/server",
+            "args": ["--port", "8080"],
+            "environment": {"RUST_LOG": "info"},
+            "working_directory": "/srv/server",
+            "state": "running",
+            "restart_policy": "on_failure"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Process, &absolute).is_ok());
+    }
+
+    #[test]
+    fn proxy_routes_reject_credentials_and_parent_path_segments() {
+        let mut spec = serde_json::json!({
+            "host": "example.test",
+            "path_prefix": "/api",
+            "upstreams": ["https://origin.example.test:8443"],
+            "algorithm": "round_robin"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::ProxyRoute, &spec).is_ok());
+        spec["upstreams"] = serde_json::json!(["https://user:secret@origin.example.test"]);
+        assert!(ResourceSpec::decode(ResourceKind::ProxyRoute, &spec).is_err());
+        spec["upstreams"] = serde_json::json!(["https://origin.example.test"]);
+        spec["path_prefix"] = serde_json::json!("/api/../admin");
+        assert!(ResourceSpec::decode(ResourceKind::ProxyRoute, &spec).is_err());
+    }
+
+    #[test]
+    fn desired_resource_requires_valid_identity_revision_and_typed_spec() {
+        let desired = DesiredResource {
+            id: ResourceId("network:edge".into()),
+            kind: ResourceKind::Network,
+            revision: 1,
+            spec: serde_json::json!({
+                "interface": "eth0",
+                "addresses": ["10.0.0.1/24"],
+                "mtu": 1500
+            }),
+        };
+        assert!(desired.validate().is_ok());
+
+        let mut invalid = desired;
+        invalid.revision = 0;
+        assert!(invalid.validate().is_err());
     }
 
     #[test]
