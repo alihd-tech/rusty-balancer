@@ -46,7 +46,10 @@ pub fn inspect_process(proc_root: &Path, pid: u32) -> Result<Vec<NamespaceSnapsh
 pub fn process_start_time_ticks(proc_root: &Path, pid: u32) -> Result<u64, io::Error> {
     let stat = fs::read_to_string(proc_root.join(pid.to_string()).join("stat"))?;
     let close = stat.rfind(')').ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "process stat has no command terminator")
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "process stat has no command terminator",
+        )
     })?;
     let fields = stat[close + 1..].split_whitespace().collect::<Vec<_>>();
     fields
