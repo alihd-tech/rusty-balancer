@@ -38,6 +38,10 @@ pub struct OperationAuthorization {
     pub policy_id: String,
     pub action: OperationAction,
     pub granted_unix_ms: u128,
+    #[serde(default)]
+    pub target_fingerprint: Option<String>,
+    #[serde(default)]
+    pub host_fingerprint: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
