@@ -570,6 +570,21 @@ mod tests {
         let mut tampered = target;
         tampered.locator = "netdev:eth1".into();
         assert!(tampered.validate().is_err());
+
+        let mismatched_scope = TargetIdentity::new(
+            ResourceKind::Network,
+            ResourceId("network:wan0".into()),
+            "netdev:eth1",
+            TargetScope::NetworkInterface {
+                name: "eth0".into(),
+                ifindex: 2,
+                namespace_inode: 11,
+            },
+        );
+        assert!(mismatched_scope
+            .validate()
+            .unwrap_err()
+            .contains("locator does not match"));
     }
 
     #[test]
