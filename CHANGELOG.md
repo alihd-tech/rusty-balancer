@@ -1,16 +1,25 @@
 # Changelog
 
+Notable project changes are recorded here. Runtime capabilities and operational boundaries are documented in the [README](README.md), [configuration reference](docs/configuration.md), and [roadmap](docs/roadmap.md).
+
 ## Unreleased
+
+## 1.2.0
 
 ### Native operator CLI
 
-- Added standalone status, readiness diagnostics, route and upstream inspection, Prometheus metrics, configuration apply/reload/rollback, certificate inspection/reload, and cache purge commands.
-- Reused the versioned loopback management API; no public listener, Server OS dependency, or second control plane was added.
-- Enforced literal loopback endpoints, private token files, bounded HTTP requests/responses, and optimistic configuration revision checks.
-- Added operator CLI documentation and authenticated management end-to-end smoke coverage.
+- Added commands for status, readiness, route and upstream inspection, metrics, configuration apply/reload/rollback, certificate inspection/reload, and cache purge.
+- Reused the authenticated loopback management API with private token files, bounded requests and responses, and revision-checked config changes.
 
+### Runtime foundation
 
-Notable project changes are recorded here. Runtime capabilities and operational boundaries are documented in the [README](README.md), [configuration reference](docs/configuration.md), and [roadmap](docs/roadmap.md).
+- Added versioned runtime state and restart recovery, with Linux inspection for kernel, namespaces, cgroups, and network interfaces.
+- Added typed resource contracts and evidence-backed capability checks for operation admission.
+- Exposed runtime status and readiness independently of the traffic data plane. Standalone builds do not register privileged host-mutating handlers.
+
+### Distribution
+
+- The GitHub release publishes a Linux x86_64 GNU archive and SHA-256 checksum. HTTP/3 remains experimental.
 
 ## 1.1.0 - 2026-12-10
 

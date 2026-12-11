@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml/badge.svg)](https://github.com/alihd-tech/rusty-balancer/actions/workflows/ci.yml)
 ![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-000000?logo=rust&logoColor=white)
-![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-blue)
+![Version 1.2.0](https://img.shields.io/badge/version-1.2.0-blue)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 Rusty Balancer is a standalone networking service that receives application traffic, selects a route, and forwards or serves it through a bounded asynchronous runtime. It combines an HTTP reverse proxy, configurable upstream load balancer, static file server, optional TLS termination, a local management API, and independent TCP/UDP forwarding services.
