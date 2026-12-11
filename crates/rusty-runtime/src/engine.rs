@@ -283,10 +283,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 &capabilities.required_host_capabilities,
                 &capabilities.supported_platforms,
-                AuthorizationScope::new(
-                    observe_target.as_ref(),
-                    observe_host_context.as_ref(),
-                ),
+                AuthorizationScope::new(observe_target.as_ref(), observe_host_context.as_ref()),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -584,10 +581,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Apply,
                 &required_capabilities,
                 &capabilities.supported_platforms,
-                AuthorizationScope::new(
-                    Some(&plan.target),
-                    Some(&operation_host_context),
-                ),
+                AuthorizationScope::new(Some(&plan.target), Some(&operation_host_context)),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -636,18 +630,12 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 observe_grant,
                 OperationAction::Observe,
-                AuthorizationScope::new(
-                    observe_target.as_ref(),
-                    observe_host_context.as_ref(),
-                ),
+                AuthorizationScope::new(observe_target.as_ref(), observe_host_context.as_ref()),
             ));
             operation.authorizations.push(authorization_record(
                 apply_grant,
                 OperationAction::Apply,
-                AuthorizationScope::new(
-                    Some(&plan.target),
-                    Some(&operation_host_context),
-                ),
+                AuthorizationScope::new(Some(&plan.target), Some(&operation_host_context)),
             ));
             operation.phase = OperationPhase::Applying;
             snapshot.operations.record(operation.clone());
@@ -740,10 +728,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 &required_capabilities,
                 &capabilities.supported_platforms,
-                AuthorizationScope::new(
-                    Some(&plan.target),
-                    Some(&operation_host_context),
-                ),
+                AuthorizationScope::new(Some(&plan.target), Some(&operation_host_context)),
             ) {
                 Ok(grant) => grant,
                 Err(error) => {
@@ -772,10 +757,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 verify_grant,
                 OperationAction::Observe,
-                AuthorizationScope::new(
-                    Some(&plan.target),
-                    Some(&operation_host_context),
-                ),
+                AuthorizationScope::new(Some(&plan.target), Some(&operation_host_context)),
             ));
             if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context) {
                 let cause =
