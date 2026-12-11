@@ -12,9 +12,9 @@ pub mod transaction;
 pub use engine::{fingerprint, ReconcileEngine, ReconcileReport};
 pub use handler::{
     AuthorizationError, AuthorizationGrant, AuthorizationRequest, CapabilityGatedAuthorizer,
-    ExecutionAuthorizer,
-    ExecutionPlan, ExecutionPrincipal, HandlerError, HandlerFuture, ReadOnlyAuthorizer,
-    RegistryError, ResourceHandlerCapabilities, ResourceHandlerRegistry, TypedResourceHandler,
+    ExecutionAuthorizer, ExecutionPlan, ExecutionPrincipal, HandlerError, HandlerFuture,
+    ReadOnlyAuthorizer, RegistryError, ResourceHandlerCapabilities, ResourceHandlerRegistry,
+    TypedResourceHandler,
 };
 pub use host::{
     CapabilityCheck, CapabilityState, HostCapabilityEvidence, HostCapabilityGate,
