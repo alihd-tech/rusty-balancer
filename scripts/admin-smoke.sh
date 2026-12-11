@@ -32,8 +32,10 @@ for _ in $(seq 1 50); do
 done
 grep -q '"live":true' "$tmp/live"
 [[ "$(curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' "$base/metrics")" == 401 ]]
+echo "checking management status contract"
 admin -f "$base/v1/status" | grep -q '"revision":1'
 admin -f "$base/v1/status" | grep -q '"host_runtime":'
+echo "checking host-runtime API and readiness"
 admin -f "$base/v1/host-runtime" | grep -q '"phase":"ready"'
 admin -f "$base/health/host-runtime" | grep -q '"phase":"ready"'
 # Exercise the native operator CLI against the same authenticated loopback API.
