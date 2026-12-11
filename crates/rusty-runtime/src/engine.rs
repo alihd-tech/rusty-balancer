@@ -188,6 +188,11 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
 
+            let pending = previous_operation
+                .as_ref()
+                .filter(|operation| !operation.phase.is_terminal())
+                .cloned();
+
             if recovering && pending.as_ref().is_some_and(|operation| operation.plan.is_none()) {
                 let mut operation = pending.clone().expect("pending operation was checked");
                 operation.phase = OperationPhase::Failed;
@@ -305,11 +310,6 @@ impl<S: StateStore> ReconcileEngine<S> {
                     continue;
                 }
             }
-
-            let pending = previous_operation
-                .as_ref()
-                .filter(|operation| !operation.phase.is_terminal())
-                .cloned();
 
             if let Some(actual) = observed.as_ref() {
                 snapshot
