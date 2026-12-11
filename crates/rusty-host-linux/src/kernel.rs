@@ -141,7 +141,8 @@ impl LinuxHost {
 
         match std::fs::read_dir(self.sys_root.join("class/net")) {
             Ok(entries) => {
-                let (count, failures) = entries.fold((0_usize, 0_usize), |(count, failures), entry| {
+                let (count, failures) =
+                    entries.fold((0_usize, 0_usize), |(count, failures), entry| {
                     if entry.is_ok() {
                         (count + 1, failures)
                     } else {
