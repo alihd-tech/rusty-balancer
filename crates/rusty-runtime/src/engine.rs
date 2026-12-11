@@ -228,6 +228,44 @@ impl<S: StateStore> ReconcileEngine<S> {
                 snapshot.observed.remove(&resource.id);
             }
 
+            if let Some(mut operation) = pending.clone() {
+                if operation.phase == OperationPhase::RollingBack {
+                    let before = operation.before.clone();
+                    if matches_before(before.as_ref(), observed.as_ref()) {
+                        operation.phase = OperationPhase::RolledBack;
+                        operation.after = observed.clone();
+                        operation.detail =
+                            Some("interrupted rollback was already restored and verified".into());
+                        operation.authorizations.push(authorization_record(
+                            observe_grant,
+                            OperationAction::Observe,
+                        ));
+                        snapshot.operations.record(operation);
+                        report.failed.push((
+                            resource.id.clone(),
+                            "previous operation was rolled back; explicit reconciliation is required"
+                                .into(),
+                        ));
+                    } else {
+                        self.rollback_operation(
+                            handler,
+                            resource,
+                            &capabilities,
+                            &principal,
+                            &mut operation,
+                            before,
+                            capabilities.required_host_capabilities.clone(),
+                            "resuming an interrupted rollback".into(),
+                            &mut report,
+                            &mut snapshot,
+                            &mut persisted,
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
+            }
+
             if observed
                 .as_ref()
                 .is_some_and(|actual| is_converged(resource, actual))
@@ -244,29 +282,6 @@ impl<S: StateStore> ReconcileEngine<S> {
                 }
                 report.unchanged += 1;
                 continue;
-            }
-
-            if let Some(mut operation) = pending {
-                if operation.phase == OperationPhase::RollingBack {
-                    let before = operation.before.clone();
-                    let before_for_rollback = operation.before.clone();
-
-                    self.rollback_operation(
-                        handler,
-                        resource,
-                        &capabilities,
-                        &principal,
-                        &mut operation,
-                        before,
-                        capabilities.required_host_capabilities.clone(),
-                        "resuming an interrupted rollback".into(),
-                        &mut report,
-                        &mut snapshot,
-                        &mut persisted,
-                    )
-                    .await?;
-                    continue;
-                }
             }
 
             if recovering
@@ -587,6 +602,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         };
 
         snapshot.observed.remove(&resource.id);
+        snapshot.observed.remove(&resource.id);
         operation.phase = OperationPhase::RollingBack;
         operation.detail = Some(cause.clone());
         operation.authorizations.push(authorization_record(
@@ -818,7 +834,9 @@ mod tests {
         handler::{
             HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerRegistry, TypedResourceHandler,
         },
-        model::{NetworkSpec, ResourceKind, RuntimeSnapshot, TypedDesiredResource},
+        model::{
+            NetworkSpec, ResourceKind, ResourceSpecType, RuntimeSnapshot, TypedDesiredResource,
+        },
         store::StoreError,
         transaction::OperationPhase,
     };
@@ -872,6 +890,7 @@ mod tests {
         fail_apply: bool,
         mismatch_after_apply: bool,
         fail_rollback: bool,
+        reversible: Option<bool>,
         reversible: Option<bool>,
     }
 
@@ -1102,6 +1121,30 @@ mod tests {
         assert_eq!(report.failed.len(), 1);
         assert_eq!(rollback_count.load(Ordering::Relaxed), 1);
         assert_eq!(store.snapshot().operations.operations[0].phase, OperationPhase::RolledBack);
+    }
+
+    #[tokio::test]
+    async fn irreversible_plan_never_invokes_rollback() {
+        let store = MemoryStore::default();
+        let handler = FakeNetworkHandler {
+            fail_apply: true,
+            reversible: Some(false),
+            ..FakeNetworkHandler::default()
+        };
+        let rollback_count = Arc::clone(&handler.rollback_count);
+        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired_resource()))
+            .await
+            .unwrap();
+
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(rollback_count.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
     }
 
     #[tokio::test]
