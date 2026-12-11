@@ -51,7 +51,10 @@ impl LinuxHost {
 
     fn inspect_cgroup_target(&self, path: &str) -> Result<std::fs::Metadata, io::Error> {
         let relative = Path::new(path).strip_prefix("/").map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "cgroup target path must be absolute")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cgroup target path must be absolute",
+            )
         })?;
         let root = self.sys_root.join("fs/cgroup");
         let root_metadata = std::fs::symlink_metadata(&root)?;
