@@ -424,7 +424,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.phase = OperationPhase::Verifying;
             snapshot.operations.record(operation.clone());
             self.persist_if_changed(&mut snapshot, &mut persisted)
-            .await?;
+                .await?;
 
             let verify_context = operation_context(
                 &operation_id,
