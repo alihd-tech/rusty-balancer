@@ -39,6 +39,7 @@ impl ResourceHandlerCapabilities {
             can_observe: true,
             can_apply: false,
             can_rollback: false,
+            supported_platforms: Vec::new(),
             required_host_capabilities: Vec::new(),
         }
     }
@@ -557,6 +558,66 @@ mod tests {
         ) -> HandlerFuture<'a, ()> {
             Box::pin(async { Err(HandlerError::new("read-only handler")) })
         }
+    }
+
+    struct AllowAll;
+
+    impl ExecutionAuthorizer for AllowAll {
+        fn authorize(
+            &self,
+            request: &AuthorizationRequest,
+        ) -> Result<AuthorizationGrant, AuthorizationError> {
+            Ok(AuthorizationGrant::new(
+                request.principal.id.clone(),
+                "test.allow_all",
+            ))
+        }
+    }
+
+    fn authorization_request() -> AuthorizationRequest {
+        AuthorizationRequest {
+            principal: ExecutionPrincipal::system(),
+            action: OperationAction::Apply,
+            resource_id: crate::model::ResourceId("network:wan0".into()),
+            kind: ResourceKind::Network,
+            revision: 1,
+            required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
+        }
+    }
+
+    #[test]
+    fn capability_gate_fails_closed_for_unknown_and_unavailable_evidence() {
+        let identity = crate::host::HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test".into(),
+        };
+        let gate = HostCapabilityGate::new(crate::host::HostCapabilitySnapshot::unknown(&identity));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+
+        let error = authorizer.authorize(&authorization_request()).unwrap_err();
+        assert!(error.message.contains("Unknown"));
+        assert!(error.message.contains("net_admin"));
+    }
+
+    #[test]
+    fn capability_gate_delegates_only_after_every_requirement_is_available() {
+        let identity = crate::host::HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test".into(),
+        };
+        let mut snapshot = crate::host::HostCapabilitySnapshot::unknown(&identity);
+        snapshot.capabilities.insert(
+            "host.linux.capability.net_admin.effective".into(),
+            crate::host::HostCapabilityEvidence {
+                state: CapabilityState::Available,
+                source: "/proc/self/status".into(),
+                detail: Some("effective capability present".into()),
+            },
+        );
+        let gate = HostCapabilityGate::new(snapshot);
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        let grant = authorizer.authorize(&authorization_request()).unwrap();
+        assert_eq!(grant.policy_id, "test.allow_all");
     }
 
     #[test]
