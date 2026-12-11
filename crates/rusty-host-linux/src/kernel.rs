@@ -33,9 +33,11 @@ impl LinuxHost {
     }
 
     fn kernel_release(&self) -> Result<String, io::Error> {
-        Ok(std::fs::read_to_string(self.proc_root.join("sys/kernel/osrelease"))?
-            .trim()
-            .to_owned())
+        Ok(
+            std::fs::read_to_string(self.proc_root.join("sys/kernel/osrelease"))?
+                .trim()
+                .to_owned(),
+        )
     }
 
     pub fn capabilities(&self) -> Result<HostCapabilities, io::Error> {

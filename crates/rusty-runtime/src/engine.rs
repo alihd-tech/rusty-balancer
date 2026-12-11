@@ -65,8 +65,7 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
                 .desired
                 .insert(resource.id.clone(), resource.clone());
 
-            let mut operation =
-                RuntimeOperation::new(operation_id(resource), resource.revision);
+            let mut operation = RuntimeOperation::new(operation_id(resource), resource.revision);
 
             let observed = match self.handler.observe(resource).await {
                 Ok(observed) => observed,
@@ -182,11 +181,8 @@ mod tests {
     impl StateStore for MemoryStore {
         fn load<'a>(
             &'a self,
-        ) -> Pin<
-            Box<
-                dyn Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a,
-            >,
-        > {
+        ) -> Pin<Box<dyn Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a>>
+        {
             Box::pin(async move { Ok(self.0.lock().unwrap().clone()) })
         }
 
@@ -218,11 +214,8 @@ mod tests {
         fn observe<'a>(
             &'a self,
             desired: &'a DesiredResource,
-        ) -> Pin<
-            Box<
-                dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a,
-            >,
-        > {
+        ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>
+        {
             let observed = self.observed.lock().unwrap().get(&desired.id).cloned();
             Box::pin(async move { Ok(observed) })
         }
@@ -230,9 +223,7 @@ mod tests {
         fn apply<'a>(
             &'a self,
             desired: &'a DesiredResource,
-        ) -> Pin<
-            Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>,
-        > {
+        ) -> Pin<Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>> {
             let observed_store = Arc::clone(&self.observed);
             let apply_count = Arc::clone(&self.apply_count);
             let fail_apply = self.fail_apply;
@@ -276,7 +267,10 @@ mod tests {
         let engine = ReconcileEngine::new(handler, store.clone());
         let desired = desired_resource();
 
-        let first = engine.reconcile(std::slice::from_ref(&desired)).await.unwrap();
+        let first = engine
+            .reconcile(std::slice::from_ref(&desired))
+            .await
+            .unwrap();
 
         assert_eq!(first.applied, 1);
         assert!(first.failed.is_empty());
@@ -336,10 +330,7 @@ mod tests {
         let engine = ReconcileEngine::new(handler, store.clone());
         let desired = desired_resource();
 
-        let report = engine
-            .reconcile(&[desired.clone(), desired])
-            .await
-            .unwrap();
+        let report = engine.reconcile(&[desired.clone(), desired]).await.unwrap();
 
         assert_eq!(report.applied, 1);
         assert_eq!(report.failed.len(), 1);
