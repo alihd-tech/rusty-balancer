@@ -374,6 +374,16 @@ impl TargetIdentity {
             return Err("target locator must be 1..=512 printable characters".into());
         }
         self.scope.validate()?;
+        let expected_locator = match &self.scope {
+            TargetScope::Host => "host".to_owned(),
+            TargetScope::NetworkInterface { name, .. } => format!("netdev:{name}"),
+            TargetScope::Process { pid, .. } => format!("pid:{pid}"),
+            TargetScope::Cgroup { path, .. } => format!("cgroup:{path}"),
+            TargetScope::SystemdUnit { unit, .. } => format!("systemd:{unit}"),
+        };
+        if self.locator != expected_locator {
+            return Err("target locator does not match its typed scope".into());
+        }
         let expected = Self::calculate_fingerprint(
             self.resource_kind,
             &self.resource_id,
