@@ -49,6 +49,39 @@ impl LinuxHost {
         }
     }
 
+    fn inspect_cgroup_target(&self, path: &str) -> Result<std::fs::Metadata, io::Error> {
+        let relative = Path::new(path).strip_prefix("/").map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "cgroup target path must be absolute")
+        })?;
+        let root = self.sys_root.join("fs/cgroup");
+        let root_metadata = std::fs::symlink_metadata(&root)?;
+        if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cgroup mount root is not a real directory",
+            ));
+        }
+
+        let mut current = root;
+        for component in relative.components() {
+            let Component::Normal(segment) = component else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cgroup target path contains a non-normal component",
+                ));
+            };
+            current.push(segment);
+            let metadata = std::fs::symlink_metadata(&current)?;
+            if metadata.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "cgroup target path traverses a symbolic link",
+                ));
+            }
+        }
+        std::fs::metadata(current)
+    }
+
     fn kernel_release(&self) -> Result<String, io::Error> {
         Ok(
             std::fs::read_to_string(self.proc_root.join("sys/kernel/osrelease"))?
@@ -475,16 +508,7 @@ impl HostInspector for LinuxHost {
                 device,
                 inode,
             } => {
-                let relative = match Path::new(path).strip_prefix("/") {
-                    Ok(value)
-                        if value.components().all(|component| matches!(component, Component::Normal(_))) =>
-                    {
-                        value
-                    }
-                    _ => return unknown("cgroup target path is not a normalized absolute path".into()),
-                };
-                let target_path = self.sys_root.join("fs/cgroup").join(relative);
-                match std::fs::metadata(target_path) {
+                match self.inspect_cgroup_target(path) {
                     Ok(metadata) if metadata.dev() == *device && metadata.ino() == *inode => {
                         TargetValidation::verified(
                             target,
