@@ -318,18 +318,18 @@ impl<S: StateStore> RuntimeLifecycle<S> {
                 let execution_context = inspector_for_task.inspect_execution_context().ok();
                 Ok::<_, std::io::Error>((host, capabilities, execution_context))
             })
-        .await
-        {
-            Ok(Ok(result)) => result,
-            Ok(Err(error)) => {
-                status.mark_failed(error.to_string());
-                return Err(RuntimeBootstrapError::HostInspection(error));
-            }
-            Err(error) => {
-                status.mark_failed(error.to_string());
-                return Err(RuntimeBootstrapError::HostInspectionTask(error.to_string()));
-            }
-        };
+            .await
+            {
+                Ok(Ok(result)) => result,
+                Ok(Err(error)) => {
+                    status.mark_failed(error.to_string());
+                    return Err(RuntimeBootstrapError::HostInspection(error));
+                }
+                Err(error) => {
+                    status.mark_failed(error.to_string());
+                    return Err(RuntimeBootstrapError::HostInspectionTask(error.to_string()));
+                }
+            };
         status.set_host(host);
         status.set_host_capabilities(host_capabilities.clone());
         status.set_host_execution_context(host_execution_context);
@@ -401,12 +401,8 @@ impl<S: StateStore> RuntimeLifecycle<S> {
             (capabilities, execution_context)
         })
         .await;
-        let (snapshot, execution_context) = inspected.unwrap_or_else(|_| {
-            (
-                HostCapabilitySnapshot::unknown(&fallback_identity),
-                None,
-            )
-        });
+        let (snapshot, execution_context) = inspected
+            .unwrap_or_else(|_| (HostCapabilitySnapshot::unknown(&fallback_identity), None));
         self.capability_gate.replace(snapshot.clone());
         self.status.set_host_capabilities(snapshot.clone());
         self.status.set_host_execution_context(execution_context);
