@@ -48,7 +48,6 @@ The operator CLI is a client of the existing versioned `/v1` management API. It 
 | --- | --- | --- |
 | `status` | GET | `/v1/status` (includes host-runtime phase) |
 | `doctor` | GET | `/health/live`, `/health/ready`, `/health/host-runtime`, `/v1/status` |
-| `doctor` | GET | `/health/live`, `/health/ready`, `/v1/status` |
 | `routes list` | GET | `/v1/routes` |
 | `upstreams list` | GET | `/v1/upstreams` |
 | `upstreams health` | GET | `/v1/upstreams` |

@@ -297,6 +297,20 @@ mod tests {
             .contains("rusty_balancer_requests_total 1"));
         assert_eq!(control.snapshot().revision, 3);
     }
+    #[test]
+    fn runtime_state_store_path_requires_process_restart() {
+        let config = Config::parse(
+            "listen = \"127.0.0.1:8080\"\n[[routes]]\nstatic_dir = \"public\"",
+        )
+        .unwrap();
+        let control = Control::new(config.clone());
+        let mut changed = config;
+        changed.runtime.state_file = std::path::PathBuf::from("alternate/runtime.json");
+
+        assert!(control.apply(1, changed).is_err());
+        assert_eq!(control.current().revision, 1);
+    }
+
     #[tokio::test]
     async fn readiness_waits_for_observed_upstream_health() {
         let cfg = Config::parse("listen = \"127.0.0.1:8080\"\n[pools.app]\n[[pools.app.endpoints]]\nurl = \"http://127.0.0.1:9001\"\n[[routes]]\npool = \"app\"").unwrap();

@@ -27,6 +27,7 @@ The project is organized as a 13-crate Rust workspace. Its networking data plane
 | HTTP/3 | Optional QUIC ingress using the shared HTTPS application router (experimental; manual certificates) |
 | Management | Optional loopback-only bearer-token API for status, health, metrics, configuration generations, rollback, and cache operations |
 | Operations | Graceful shutdown, structured logs, Prometheus-format metrics, Docker Compose and systemd examples |
+| Host runtime | Versioned state recovery, Linux host inspection, lifecycle reporting, and independent readiness |
 
 ## Architecture
 
