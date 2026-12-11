@@ -1,7 +1,6 @@
 use rusty_runtime::{
     CapabilityState, HostCapabilityEvidence, HostCapabilitySnapshot, HostExecutionContext,
-    HostIdentity, HostInspector, NamespaceIdentity, TargetIdentity, TargetScope,
-    TargetValidation,
+    HostIdentity, HostInspector, NamespaceIdentity, TargetIdentity, TargetScope, TargetValidation,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -328,11 +327,9 @@ impl HostInspector for LinuxHost {
 
     fn inspect_execution_context(&self) -> Result<HostExecutionContext, io::Error> {
         let kernel_release = self.kernel_release()?;
-        let boot_id = std::fs::read_to_string(
-            self.proc_root.join("sys/kernel/random/boot_id"),
-        )?
-        .trim()
-        .to_owned();
+        let boot_id = std::fs::read_to_string(self.proc_root.join("sys/kernel/random/boot_id"))?
+            .trim()
+            .to_owned();
         if boot_id.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -362,9 +359,9 @@ impl HostInspector for LinuxHost {
                 .unwrap_or_default()
                 .as_millis(),
         };
-        context.validate().map_err(|error| {
-            io::Error::new(io::ErrorKind::InvalidData, error)
-        })?;
+        context
+            .validate()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if !context.is_complete() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -391,7 +388,9 @@ impl HostInspector for LinuxHost {
 
         let current = match self.inspect_execution_context() {
             Ok(context) => context,
-            Err(error) => return unknown(format!("could not refresh host execution context: {error}")),
+            Err(error) => {
+                return unknown(format!("could not refresh host execution context: {error}"))
+            }
         };
         if current.fingerprint() != expected_host.fingerprint() {
             return mismatch("host boot or namespace identity changed after planning".into());
@@ -597,7 +596,11 @@ mod tests {
             "01234567-89ab-cdef-0123-456789abcdef\n",
         )
         .unwrap();
-        std::fs::write(proc_root.join("self/cgroup"), "0::/system.slice/test.scope\n").unwrap();
+        std::fs::write(
+            proc_root.join("self/cgroup"),
+            "0::/system.slice/test.scope\n",
+        )
+        .unwrap();
         for (kind, inode) in [("mnt", 10), ("net", 11), ("pid", 12), ("user", 13)] {
             symlink(
                 format!("{kind}:[{inode}]"),
@@ -666,11 +669,7 @@ mod tests {
         let process_ns = proc_root.join("123/ns");
         std::fs::create_dir_all(&process_ns).unwrap();
         for (kind, inode) in [("mnt", 20), ("net", 21), ("pid", 22), ("user", 23)] {
-            symlink(
-                format!("{kind}:[{inode}]"),
-                process_ns.join(kind),
-            )
-            .unwrap();
+            symlink(format!("{kind}:[{inode}]"), process_ns.join(kind)).unwrap();
         }
         let mut fields = vec!["S"; 20];
         fields[19] = "42";
@@ -689,10 +688,22 @@ mod tests {
                 pid: 123,
                 start_time_ticks: 42,
                 namespaces: vec![
-                    NamespaceIdentity { kind: "mnt".into(), inode: 20 },
-                    NamespaceIdentity { kind: "net".into(), inode: 21 },
-                    NamespaceIdentity { kind: "pid".into(), inode: 22 },
-                    NamespaceIdentity { kind: "user".into(), inode: 23 },
+                    NamespaceIdentity {
+                        kind: "mnt".into(),
+                        inode: 20,
+                    },
+                    NamespaceIdentity {
+                        kind: "net".into(),
+                        inode: 21,
+                    },
+                    NamespaceIdentity {
+                        kind: "pid".into(),
+                        inode: 22,
+                    },
+                    NamespaceIdentity {
+                        kind: "user".into(),
+                        inode: 23,
+                    },
                 ],
             },
         );
