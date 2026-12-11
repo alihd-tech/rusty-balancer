@@ -222,3 +222,31 @@ mod tests {
         assert!(operation.plan.is_none());
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_operation_plan_and_authorization_default_target_bindings_to_none() {
+        let plan: OperationPlanRecord = serde_json::from_value(serde_json::json!({
+            "summary": "legacy operation plan",
+            "reversible": true,
+            "required_host_capabilities": []
+        }))
+        .unwrap();
+        assert!(plan.target.is_none());
+        assert!(plan.host_context.is_none());
+
+        let authorization: OperationAuthorization = serde_json::from_value(serde_json::json!({
+            "principal_id": "system:runtime",
+            "policy_id": "runtime.read_only",
+            "action": "observe",
+            "granted_unix_ms": 1
+        }))
+        .unwrap();
+        assert!(authorization.target_fingerprint.is_none());
+        assert!(authorization.host_fingerprint.is_none());
+    }
+}
