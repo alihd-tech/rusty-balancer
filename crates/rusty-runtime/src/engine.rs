@@ -76,6 +76,7 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
             let observed = match self.handler.observe(resource).await {
                 Ok(observed) => observed,
                 Err(error) => {
+                    snapshot.observed.remove(&resource.id);
                     operation.phase = OperationPhase::Failed;
                     operation.detail = Some(format!("observe failed: {error}"));
                     report
@@ -119,6 +120,7 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
                     }
                 }
                 Err(error) => {
+                    snapshot.observed.remove(&resource.id);
                     report.failed.push((resource.id.clone(), error.clone()));
                     operation.phase = OperationPhase::Failed;
                     operation.detail = Some(error);
@@ -213,6 +215,7 @@ mod tests {
     struct FakeHandler {
         observed: Arc<Mutex<BTreeMap<ResourceId, ObservedResource>>>,
         apply_count: Arc<AtomicUsize>,
+        fail_observe: bool,
         fail_apply: bool,
         apply_delay: bool,
     }
@@ -224,7 +227,14 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>
         {
             let observed = self.observed.lock().unwrap().get(&desired.id).cloned();
-            Box::pin(async move { Ok(observed) })
+            let fail_observe = self.fail_observe;
+            Box::pin(async move {
+                if fail_observe {
+                    Err("observe failed".into())
+                } else {
+                    Ok(observed)
+                }
+            })
         }
 
         fn apply<'a>(
@@ -313,9 +323,20 @@ mod tests {
             fail_apply: true,
             ..FakeHandler::default()
         };
+        let desired = desired_resource();
+        handler.observed.lock().unwrap().insert(
+            desired.id.clone(),
+            ObservedResource {
+                id: desired.id.clone(),
+                kind: desired.kind.clone(),
+                fingerprint: "previous-fingerprint".into(),
+                healthy: true,
+                attributes: Default::default(),
+            },
+        );
         let engine = ReconcileEngine::new(handler, store.clone());
 
-        let report = engine.reconcile(&[desired_resource()]).await.unwrap();
+        let report = engine.reconcile(std::slice::from_ref(&desired)).await.unwrap();
 
         assert_eq!(report.failed.len(), 1);
         assert_eq!(report.failed[0].1, "apply failed");
@@ -330,6 +351,43 @@ mod tests {
         assert_eq!(
             snapshot.operations.operations[0].detail.as_deref(),
             Some("apply failed")
+        );
+        assert!(!snapshot.observed.contains_key(&desired.id));
+    }
+
+    #[tokio::test]
+    async fn clears_stale_observation_when_observe_fails() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let mut initial = store.snapshot();
+        initial.observed.insert(
+            desired.id.clone(),
+            ObservedResource {
+                id: desired.id.clone(),
+                kind: desired.kind.clone(),
+                fingerprint: "previous-fingerprint".into(),
+                healthy: true,
+                attributes: Default::default(),
+            },
+        );
+        store.save(&initial).await.unwrap();
+
+        let handler = FakeHandler {
+            fail_observe: true,
+            ..FakeHandler::default()
+        };
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(handler, store.clone());
+
+        let report = engine.reconcile(std::slice::from_ref(&desired)).await.unwrap();
+
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].1, "observe failed: observe failed");
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert!(!store.snapshot().observed.contains_key(&desired.id));
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
         );
     }
 
