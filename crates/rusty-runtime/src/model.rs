@@ -78,13 +78,20 @@ pub enum ResourceSpec {
 }
 
 impl ResourceSpec {
-    pub fn decode(kind: ResourceKind, value: &serde_json::Value) -> Result<Self, ResourceValidationError> {
+    pub fn decode(
+        kind: ResourceKind,
+        value: &serde_json::Value,
+    ) -> Result<Self, ResourceValidationError> {
         macro_rules! decode {
             ($type:ty, $variant:ident) => {{
                 let spec: $type = serde_json::from_value(value.clone()).map_err(|error| {
-                    ResourceValidationError::new(kind, format!("invalid {} specification: {error}", kind))
+                    ResourceValidationError::new(
+                        kind,
+                        format!("invalid {} specification: {error}", kind),
+                    )
                 })?;
-                spec.validate().map_err(|message| ResourceValidationError::new(kind, message))?;
+                spec.validate()
+                    .map_err(|message| ResourceValidationError::new(kind, message))?;
                 Ok(Self::$variant(spec))
             }};
         }
@@ -151,7 +158,10 @@ impl ResourceSpecType for NetworkSpec {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
         {
-            return Err("interface must be a valid Linux interface name of at most 15 ASCII characters".into());
+            return Err(
+                "interface must be a valid Linux interface name of at most 15 ASCII characters"
+                    .into(),
+            );
         }
         if self.addresses.is_empty() && self.mtu.is_none() {
             return Err("network specification must declare at least one address or an MTU".into());
@@ -222,7 +232,9 @@ impl ResourceSpecType for FirewallPolicySpec {
 
     fn validate(&self) -> Result<(), String> {
         if !valid_identifier(&self.table, 32) || !valid_identifier(&self.chain, 32) {
-            return Err("firewall table and chain must be 1..=32 ASCII identifier characters".into());
+            return Err(
+                "firewall table and chain must be 1..=32 ASCII identifier characters".into(),
+            );
         }
         for (index, rule) in self.rules.iter().enumerate() {
             for network in rule.source.iter().chain(rule.destination.iter()) {
@@ -232,11 +244,18 @@ impl ResourceSpecType for FirewallPolicySpec {
                     AddressFamily::Any => true,
                 };
                 if !matches_family {
-                    return Err(format!("firewall rule {index} address family does not match the policy"));
+                    return Err(format!(
+                        "firewall rule {index} address family does not match the policy"
+                    ));
                 }
             }
             if let Some(port) = rule.destination_port {
-                if port == 0 || !matches!(rule.protocol, Some(TransportProtocol::Tcp | TransportProtocol::Udp)) {
+                if port == 0
+                    || !matches!(
+                        rule.protocol,
+                        Some(TransportProtocol::Tcp | TransportProtocol::Udp)
+                    )
+                {
                     return Err(format!("firewall rule {index} destination_port requires TCP or UDP and a nonzero port"));
                 }
             }
@@ -271,7 +290,9 @@ impl ResourceSpecType for ServiceSpec {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_.@:-".contains(&byte))
         {
-            return Err("service unit must be a non-empty unit name without paths or whitespace".into());
+            return Err(
+                "service unit must be a non-empty unit name without paths or whitespace".into(),
+            );
         }
         Ok(())
     }
@@ -310,13 +331,21 @@ impl ResourceSpecType for ProcessSpec {
 
     fn validate(&self) -> Result<(), String> {
         if !self.executable.is_absolute()
-            || self.executable.components().any(|part| matches!(part, Component::ParentDir))
+            || self
+                .executable
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
         {
-            return Err("process executable must be an absolute path without parent-directory components".into());
+            return Err(
+                "process executable must be an absolute path without parent-directory components"
+                    .into(),
+            );
         }
         if let Some(directory) = &self.working_directory {
             if !directory.is_absolute()
-                || directory.components().any(|part| matches!(part, Component::ParentDir))
+                || directory
+                    .components()
+                    .any(|part| matches!(part, Component::ParentDir))
             {
                 return Err("process working_directory must be an absolute path without parent-directory components".into());
             }
@@ -362,7 +391,10 @@ impl ResourceSpecType for ProxyRouteSpec {
     fn validate(&self) -> Result<(), String> {
         if self.host.is_empty()
             || self.host.len() > 253
-            || self.host.chars().any(|ch| matches!(ch, '/' | '@' | '?' | '#'))
+            || self
+                .host
+                .chars()
+                .any(|ch| matches!(ch, '/' | '@' | '?' | '#'))
             || self.host.bytes().any(|byte| byte.is_ascii_whitespace())
         {
             return Err("proxy route host must be a hostname or IP literal without a port, path, or credentials".into());
@@ -407,9 +439,9 @@ impl ResourceSpecType for RuntimeConfigSpec {
     fn validate(&self) -> Result<(), String> {
         if self.key.is_empty()
             || self.key.len() > 128
-            || !self.key
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(&byte))
+            || !self.key.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(&byte)
+            })
             || !self.key.as_bytes()[0].is_ascii_lowercase()
         {
             return Err("runtime configuration key must be a dotted lowercase identifier".into());
@@ -478,7 +510,9 @@ impl DesiredResource {
         ResourceSpec::decode(self.kind, &self.spec)
     }
 
-    pub fn typed<S: ResourceSpecType>(&self) -> Result<TypedDesiredResource<S>, ResourceValidationError> {
+    pub fn typed<S: ResourceSpecType>(
+        &self,
+    ) -> Result<TypedDesiredResource<S>, ResourceValidationError> {
         if self.kind != S::KIND {
             return Err(ResourceValidationError::new(
                 self.kind,
@@ -486,7 +520,10 @@ impl DesiredResource {
             ));
         }
         let spec: S = serde_json::from_value(self.spec.clone()).map_err(|error| {
-            ResourceValidationError::new(self.kind, format!("invalid {} specification: {error}", self.kind))
+            ResourceValidationError::new(
+                self.kind,
+                format!("invalid {} specification: {error}", self.kind),
+            )
         })?;
         spec.validate()
             .map_err(|message| ResourceValidationError::new(self.kind, message))?;

@@ -103,7 +103,10 @@ pub fn router_with_runtime(
         .route("/metrics", get(metrics))
         .route("/v1/status", get(status))
         .route("/v1/host-runtime", get(host_runtime))
-        .route("/v1/host-runtime/capabilities", get(host_runtime_capabilities))
+        .route(
+            "/v1/host-runtime/capabilities",
+            get(host_runtime_capabilities),
+        )
         .route("/v1/upstreams", get(upstreams))
         .route("/v1/routes", get(routes))
         .route("/v1/certificates", get(certificates))

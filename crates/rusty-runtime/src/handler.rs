@@ -1,5 +1,7 @@
 use crate::{
-    model::{DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource},
+    model::{
+        DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
+    },
     transaction::OperationAction,
 };
 use serde::{Deserialize, Serialize};
@@ -12,8 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub type HandlerFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, HandlerError>> + Send + 'a>>;
+pub type HandlerFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, HandlerError>> + Send + 'a>>;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,7 +97,9 @@ impl ExecutionPrincipal {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"._:@-".contains(&byte))
         {
-            return Err(AuthorizationError::new("principal ID must be 1..=128 safe ASCII characters"));
+            return Err(AuthorizationError::new(
+                "principal ID must be 1..=128 safe ASCII characters",
+            ));
         }
         Ok(Self { id })
     }

@@ -27,7 +27,7 @@ The project is organized as a 13-crate Rust workspace. Its networking data plane
 | HTTP/3 | Optional QUIC ingress using the shared HTTPS application router (experimental; manual certificates) |
 | Management | Optional loopback-only bearer-token API for status, health, metrics, configuration generations, rollback, and cache operations |
 | Operations | Graceful shutdown, structured logs, Prometheus-format metrics, Docker Compose and systemd examples |
-| Host runtime | Versioned state recovery, Linux host inspection, lifecycle reporting, and independent readiness |
+| Host runtime | Versioned state recovery, Linux host inspection, typed resource schemas, capability-discoverable handlers, authorization and execution contracts, and independent readiness |
 
 ## Architecture
 
@@ -88,6 +88,7 @@ flowchart TB
     H3["balancer-http3<br/>QUIC ingress"]
     RUNTIME["rusty-runtime<br/>desired state and lifecycle"]
     HOST["rusty-host-linux<br/>read-only host inspection"]
+    HANDLERS["typed handler registry<br/>authorization · apply · verify · rollback"]
 
     CLI --> CFG
     CLI --> HTTP
@@ -96,7 +97,9 @@ flowchart TB
     CLI --> H3
     CLI --> RUNTIME
     CLI --> HOST
+    CLI --> HANDLERS
     HOST --> RUNTIME
+    HANDLERS --> RUNTIME
     HTTP --> CFG
     HTTP --> LB
     HTTP --> PROXY
@@ -121,7 +124,7 @@ flowchart TB
 | `balancer-observability` | Request and process metrics |
 | `balancer-transport` | TCP forwarding, TLS SNI passthrough, PROXY protocol v1 output, and UDP sessions |
 | `balancer-http3` | QUIC/HTTP/3 ingress adapter that dispatches through the shared HTTPS router |
-| `rusty-runtime` | Host-independent desired state, versioned persistence, reconciliation, recovery, and lifecycle reporting |
+| `rusty-runtime` | Typed desired-state schemas, handler registry, authorization/execution contracts, versioned persistence, reconciliation, recovery, and lifecycle reporting |
 | `rusty-host-linux` | Linux host identity, capability, and inventory inspection without host mutation |
 
 ## Quick start

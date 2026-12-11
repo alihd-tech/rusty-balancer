@@ -1,7 +1,8 @@
 use crate::{
     engine::{ReconcileEngine, ReconcileReport},
     handler::{
-        ExecutionAuthorizer, ExecutionPrincipal, ResourceHandlerCapabilities, ResourceHandlerRegistry,
+        ExecutionAuthorizer, ExecutionPrincipal, ResourceHandlerCapabilities,
+        ResourceHandlerRegistry,
     },
     host::{HostIdentity, HostInspector},
     model::DesiredResource,
@@ -181,8 +182,7 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         I: HostInspector + Send + 'static,
         A: ExecutionAuthorizer + 'static,
     {
-        let status =
-            RuntimeStatusHandle::with_handler_capabilities(handlers.capabilities());
+        let status = RuntimeStatusHandle::with_handler_capabilities(handlers.capabilities());
         status.set_phase(RuntimePhase::InspectingHost);
 
         let host = match tokio::task::spawn_blocking(move || inspector.inspect()).await {
@@ -230,7 +230,8 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         &self,
         desired: &[DesiredResource],
     ) -> Result<ReconcileReport, StoreError> {
-        self.reconcile_as(desired, ExecutionPrincipal::system()).await
+        self.reconcile_as(desired, ExecutionPrincipal::system())
+            .await
     }
 
     pub async fn reconcile_as(
@@ -396,9 +397,7 @@ mod tests {
 
     fn service_registry(fail_observe: bool) -> ResourceHandlerRegistry {
         let mut registry = ResourceHandlerRegistry::default();
-        registry
-            .register(TestHandler { fail_observe })
-            .unwrap();
+        registry.register(TestHandler { fail_observe }).unwrap();
         registry
     }
 

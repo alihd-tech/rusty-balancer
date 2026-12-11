@@ -24,8 +24,8 @@ pub use model::{
     AddressFamily, DesiredResource, FirewallAction, FirewallPolicySpec, FirewallRule,
     LoadBalancingAlgorithm, NetworkSpec, ObservedResource, ProcessSpec, ProcessState,
     ProxyRouteSpec, ResourceId, ResourceKind, ResourceSpec, ResourceSpecType,
-    ResourceValidationError, RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue,
-    RuntimeSnapshot, ServiceSpec, ServiceState, TransportProtocol, TypedDesiredResource,
+    ResourceValidationError, RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue, RuntimeSnapshot,
+    ServiceSpec, ServiceState, TransportProtocol, TypedDesiredResource,
 };
 pub use store::{FileStateStore, StateStore, StoreError};
 pub use transaction::{

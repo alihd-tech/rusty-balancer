@@ -6,9 +6,7 @@ use crate::{
     },
     model::{DesiredResource, ObservedResource, ResourceId, ResourceKind, RuntimeSnapshot},
     store::{StateStore, StoreError},
-    transaction::{
-        OperationAction, OperationAuthorization, OperationPhase, RuntimeOperation,
-    },
+    transaction::{OperationAction, OperationAuthorization, OperationPhase, RuntimeOperation},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -31,11 +29,7 @@ pub struct ReconcileReport {
 }
 
 impl<S: StateStore> ReconcileEngine<S> {
-    pub fn new<A>(
-        handlers: ResourceHandlerRegistry,
-        authorizer: A,
-        store: S,
-    ) -> Self
+    pub fn new<A>(handlers: ResourceHandlerRegistry, authorizer: A, store: S) -> Self
     where
         A: ExecutionAuthorizer + 'static,
     {
@@ -55,7 +49,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         &self,
         desired: &[DesiredResource],
     ) -> Result<ReconcileReport, StoreError> {
-        self.reconcile_as(desired, ExecutionPrincipal::system()).await
+        self.reconcile_as(desired, ExecutionPrincipal::system())
+            .await
     }
 
     pub async fn reconcile_as(
@@ -65,7 +60,8 @@ impl<S: StateStore> ReconcileEngine<S> {
     ) -> Result<ReconcileReport, StoreError> {
         let _guard = self.reconcile_lock.lock().await;
         let snapshot = self.store.load().await?;
-        self.reconcile_locked(snapshot, desired, principal, false).await
+        self.reconcile_locked(snapshot, desired, principal, false)
+            .await
     }
 
     /// Re-observe persisted desired state. An interrupted apply is resumed with
@@ -275,7 +271,10 @@ impl<S: StateStore> ReconcileEngine<S> {
 
             if recovering
                 && previous_operation.as_ref().is_some_and(|operation| {
-                    matches!(operation.phase, OperationPhase::Failed | OperationPhase::RolledBack)
+                    matches!(
+                        operation.phase,
+                        OperationPhase::Failed | OperationPhase::RolledBack
+                    )
                 })
             {
                 let detail = "previous execution ended in a terminal failure or rollback; explicit reconciliation is required".to_owned();
@@ -284,13 +283,12 @@ impl<S: StateStore> ReconcileEngine<S> {
             }
 
             if !capabilities.can_apply {
-                let detail = format!("handler for {} is observation-only; apply is not supported", resource.kind);
-                let mut operation = failed_operation(
-                    resource,
-                    &operation_id,
-                    observed.clone(),
-                    detail.clone(),
+                let detail = format!(
+                    "handler for {} is observation-only; apply is not supported",
+                    resource.kind
                 );
+                let mut operation =
+                    failed_operation(resource, &operation_id, observed.clone(), detail.clone());
                 operation.authorizations.push(authorization_record(
                     observe_grant,
                     OperationAction::Observe,
@@ -304,12 +302,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 Ok(plan) => plan,
                 Err(error) => {
                     let detail = format!("execution planning failed: {error}");
-                    let mut operation = failed_operation(
-                        resource,
-                        &operation_id,
-                        observed.clone(),
-                        detail.clone(),
-                    );
+                    let mut operation =
+                        failed_operation(resource, &operation_id, observed.clone(), detail.clone());
                     operation.authorizations.push(authorization_record(
                         observe_grant,
                         OperationAction::Observe,
@@ -331,7 +325,9 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
             if plan.reversible && !capabilities.can_rollback {
-                let detail = "handler produced a reversible plan but did not declare rollback support".to_owned();
+                let detail =
+                    "handler produced a reversible plan but did not declare rollback support"
+                        .to_owned();
                 snapshot.operations.record(failed_operation(
                     resource,
                     &operation_id,
@@ -342,8 +338,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
 
-            let required_capabilities =
-                merge_capabilities(&capabilities.required_host_capabilities, &plan.required_host_capabilities);
+            let required_capabilities = merge_capabilities(
+                &capabilities.required_host_capabilities,
+                &plan.required_host_capabilities,
+            );
             let apply_grant = match self.authorize(
                 &principal,
                 resource,
@@ -389,20 +387,16 @@ impl<S: StateStore> ReconcileEngine<S> {
                 observe_grant,
                 OperationAction::Observe,
             ));
-            operation.authorizations.push(authorization_record(
-                apply_grant,
-                OperationAction::Apply,
-            ));
+            operation
+                .authorizations
+                .push(authorization_record(apply_grant, OperationAction::Apply));
             operation.phase = OperationPhase::Applying;
             snapshot.operations.record(operation.clone());
-            self.persist_if_changed(&mut snapshot, &mut persisted).await?;
+            self.persist_if_changed(&mut snapshot, &mut persisted)
+                .await?
 
-            let apply_context = operation_context(
-                &operation_id,
-                resource,
-                &principal,
-                OperationAction::Apply,
-            );
+            let apply_context =
+                operation_context(&operation_id, resource, &principal, OperationAction::Apply);
             let apply_result = handler
                 .apply(resource, &plan, operation.before.as_ref(), &apply_context)
                 .await;
@@ -428,7 +422,8 @@ impl<S: StateStore> ReconcileEngine<S> {
 
             operation.phase = OperationPhase::Verifying;
             snapshot.operations.record(operation.clone());
-            self.persist_if_changed(&mut snapshot, &mut persisted).await?;
+            self.persist_if_changed(&mut snapshot, &mut persisted)
+            .await?
 
             let verify_context = operation_context(
                 &operation_id,
@@ -464,10 +459,9 @@ impl<S: StateStore> ReconcileEngine<S> {
                     continue;
                 }
             };
-            operation.authorizations.push(authorization_record(
-                verify_grant,
-                OperationAction::Observe,
-            ));
+            operation
+                .authorizations
+                .push(authorization_record(verify_grant, OperationAction::Observe));
 
             let verified = handler.observe(resource, &verify_context).await;
             match verified {
@@ -618,12 +612,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             return Ok(());
         }
 
-        let observe_context = operation_context(
-            &operation.id,
-            resource,
-            principal,
-            OperationAction::Observe,
-        );
+        let observe_context =
+            operation_context(&operation.id, resource, principal, OperationAction::Observe);
         let verify_grant = match self.authorize(
             principal,
             resource,
@@ -632,7 +622,9 @@ impl<S: StateStore> ReconcileEngine<S> {
         ) {
             Ok(grant) => grant,
             Err(error) => {
-                let detail = format!("{cause}; rollback completed but verification authorization failed: {error}");
+                let detail = format!(
+                    "{cause}; rollback completed but verification authorization failed: {error}"
+                );
                 operation.phase = OperationPhase::Failed;
                 operation.detail = Some(detail.clone());
                 snapshot.operations.record(operation.clone());
@@ -640,16 +632,17 @@ impl<S: StateStore> ReconcileEngine<S> {
                 return Ok(());
             }
         };
-        operation.authorizations.push(authorization_record(
-            verify_grant,
-            OperationAction::Observe,
-        ));
+        operation
+            .authorizations
+            .push(authorization_record(verify_grant, OperationAction::Observe));
 
         let restored = handler.observe(resource, &observe_context).await;
         match restored {
             Ok(actual) if matches_before(before.as_ref(), actual.as_ref()) => {
                 if let Some(actual) = actual {
-                    snapshot.observed.insert(resource.id.clone(), actual.clone());
+                    snapshot
+                        .observed
+                        .insert(resource.id.clone(), actual.clone());
                     operation.after = Some(actual);
                 } else {
                     snapshot.observed.remove(&resource.id);
@@ -777,10 +770,7 @@ fn merge_capabilities(handler: &[String], plan: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn matches_before(
-    before: Option<&ObservedResource>,
-    actual: Option<&ObservedResource>,
-) -> bool {
+fn matches_before(before: Option<&ObservedResource>, actual: Option<&ObservedResource>) -> bool {
     match (before, actual) {
         (None, None) => true,
         (Some(expected), Some(actual)) => {
@@ -1021,7 +1011,10 @@ mod tests {
         assert!(report.failed.is_empty());
         assert_eq!(apply_count.load(Ordering::Relaxed), 1);
         let snapshot = store.snapshot();
-        assert_eq!(snapshot.operations.operations[0].phase, OperationPhase::Committed);
+        assert_eq!(
+            snapshot.operations.operations[0].phase,
+            OperationPhase::Committed
+        );
         assert!(snapshot.operations.operations[0].after.is_some());
         assert_eq!(snapshot.operations.operations[0].authorizations.len(), 3);
     }
@@ -1041,7 +1034,10 @@ mod tests {
         assert_eq!(report.applied, 0);
         assert_eq!(report.failed.len(), 1);
         assert_eq!(apply_count.load(Ordering::Relaxed), 0);
-        assert_eq!(store.snapshot().operations.operations[0].phase, OperationPhase::Failed);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
     }
 
     #[tokio::test]
@@ -1067,7 +1063,10 @@ mod tests {
         assert_eq!(report.failed.len(), 1);
         assert_eq!(rollback_count.load(Ordering::Relaxed), 1);
         assert_eq!(*state.lock().unwrap(), Some(before));
-        assert_eq!(store.snapshot().operations.operations[0].phase, OperationPhase::RolledBack);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::RolledBack
+        );
     }
 
     #[tokio::test]
@@ -1165,7 +1164,10 @@ mod tests {
 
         assert_eq!(report.unchanged, 1);
         assert_eq!(apply_count.load(Ordering::Relaxed), 0);
-        assert_eq!(store.snapshot().operations.operations[0].phase, OperationPhase::Committed);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Committed
+        );
     }
 
     #[tokio::test]

@@ -1,10 +1,10 @@
 # Host runtime architecture
 
-Rusty Balancer combines an independently usable networking data plane with a host-independent desired-state runtime and a read-only Linux inspection adapter. P0.4 connects these foundations to the actual process lifecycle without enabling privileged host mutation.
+Rusty Balancer combines an independently usable networking data plane with a host-independent desired-state runtime and a read-only Linux inspection adapter. P0.4 connected the runtime to the process lifecycle. P0.5 establishes typed resource schemas, handler registration, authorization, idempotent operation identity, verification, and rollback contracts. No privileged host mutation is enabled by the standalone CLI.
 
 ## Responsibility boundaries
 
-- **rusty-runtime:** host-independent identity contract, desired and observed resource models, reconciliation, versioned state persistence, lifecycle phases, and recovery outcomes.
+- **rusty-runtime:** host-independent typed resource schemas, desired and observed models, handler registry, authorization/execution contracts, reconciliation, versioned persistence, lifecycle phases, and recovery outcomes.
 - **rusty-host-linux:** Linux implementation of the runtime-owned host inspection contract, plus Linux-specific read-only inspection details.
 - **balancer-* crates:** networking data plane and its local management API.
 - **rusty-balancer CLI:** process composition, bootstrap ordering, listener lifecycle, cancellation, and shutdown reporting.
@@ -57,7 +57,8 @@ RuntimeLifecycle owns the single reconciliation engine and exposes a shared, rea
 The authenticated management API exposes:
 
 - GET /v1/status: existing data-plane status plus a host_runtime object.
-- GET /v1/host-runtime: host identity, lifecycle phase, recovery counts, and fatal error if present.
+- GET /v1/host-runtime: host identity, lifecycle phase, recovery counts, registered handler capabilities, and fatal error if present.
+- GET /v1/host-runtime/capabilities: the registered resource handlers, schema versions, observe/apply/rollback support, and declared host capabilities.
 - GET /health/host-runtime: HTTP 200 only while the host runtime is ready; otherwise HTTP 503.
 - GET /health/ready: remains the data-plane readiness check. It is not coupled to host-runtime readiness.
 
@@ -65,33 +66,48 @@ The two readiness domains are intentionally independent. A reverse proxy can be 
 
 ## Resource-handler and privilege boundary
 
-The current CLI registers an explicit ReadOnlyResourceHandler. It refuses resource observation and application because no resource-kind-specific handler has yet been reviewed and registered. This is intentional:
+The standalone CLI constructs an empty ResourceHandlerRegistry and uses ReadOnlyAuthorizer. The authorizer permits observation and denies Apply and Rollback. No concrete host-mutating handler is registered.
 
-- No generic shell or command-execution handler exists.
-- No netlink, nftables, namespace, cgroup, service, or process mutation is enabled.
-- No root privilege is requested by the data plane.
-- No unsupported persisted desired resource is reported as successfully applied.
+Each resource kind has a strict schema-v1 specification with unknown-field rejection:
 
-If a snapshot contains desired resources for which no handler exists, recovery records a failure and the host runtime becomes degraded. The data plane can remain available, but the missing host operation is visible through status and health reporting. Future handlers must define typed input schemas, explicit authorization, idempotency, observation, pre-change capture, verification, rollback, and isolated integration tests before they are enabled.
+| Resource kind | Typed specification | Validation boundary |
+| --- | --- | --- |
+| network | interface, IP prefixes, optional MTU | Linux interface-name bounds, valid prefixes, duplicate-address rejection, MTU range |
+| firewall_policy | address family, table, chain, default action, typed rules | safe identifiers, address-family consistency, protocol/port consistency |
+| service | unit name, enabled state, running/stopped state | unit identifier without paths or whitespace |
+| process | absolute executable, argument vector, environment map, working directory, state, restart policy | no shell-command field, absolute paths, bounded argument/environment counts, safe environment keys |
+| proxy_route | host, path prefix, HTTP(S) upstreams, balancing algorithm | no credentials, no query/fragment in path prefix, no parent path segments |
+| runtime_config | key and explicitly tagged scalar/list value | bounded dotted lowercase key and bounded lists |
+
+These schemas describe the contract; they do not enable the corresponding Linux operation. A handler is registered against one typed specification through TypedResourceHandler. The registry rejects duplicate resource kinds, schema-version mismatches, handlers without observation support, and inconsistent rollback capabilities. Its capability inventory is exposed through the authenticated management API and RuntimeStatus.
+
+A handler must declare its observe/apply/rollback support and required host capabilities. The execution authorizer receives the principal, action, resource identity, revision, and required host capabilities for every observation or mutation request. The default process authorizer is read-only. No generic shell or command-execution handler exists, and no netlink, nftables, namespace, cgroup, service, or process mutation is enabled by this release. No root privilege is requested by the data plane.
+
+If a snapshot contains valid desired resources for which no handler is registered, recovery records a visible failure and the host runtime becomes degraded. Invalid typed specifications are rejected before they enter desired state. The independent networking data plane can remain available while host-runtime recovery is degraded.
 
 ## Runtime state lifecycle
 
-The current ReconcileEngine uses the StateStore:
+The ReconcileEngine uses the StateStore and the typed handler registry:
 
-1. Load the last persisted snapshot.
-2. Validate each resource revision, then upsert it into desired state. Revisions must increase monotonically per resource ID; an older revision or changed content under an existing revision is rejected.
-3. Observe the resource through its registered handler.
-4. Skip application when the observed state is healthy and matches the desired fingerprint.
-5. Apply missing or drifted resources only through the registered handler.
-6. Persist desired state, observed state, and the bounded operation journal in one snapshot.
+1. Validate resource identity, nonzero revision, resource-kind schema, and all kind-specific constraints. Unknown fields and mismatched spec shapes are rejected before desired state is persisted.
+2. Resolve exactly one handler for the resource kind. Missing handlers are reported as failures; they are never treated as successful no-ops.
+3. Authorize observation, then capture the current observed state.
+4. Ask the handler for an execution plan. The plan declares reversibility and any additional host capabilities required.
+5. Authorize Apply with the principal, resource identity, revision, and the union of handler/plan host capabilities.
+6. Persist a stable operation ID, action-scoped idempotency key, authorization record, and pre-change observation before invoking the handler.
+7. Invoke apply, then independently observe the host again. The handler's return value is not accepted as proof of success.
+8. If apply or verification fails, request rollback authorization when the plan is reversible and the handler declares rollback support. Persist the RollingBack phase, invoke rollback against the captured pre-change state, and independently observe the restored state.
+9. Persist the terminal Committed, RolledBack, or Failed outcome.
 
-The snapshot generation increments only when the persisted snapshot changes. FileStateStore writes a schema-v1 envelope. Pre-envelope JSON snapshots are upgraded on first load, preserving desired state, observations, and operation history. Unsupported future schemas are rejected without overwriting the state file.
+Operation IDs are deterministic for a resource kind, resource ID, desired revision, and desired-spec fingerprint. Apply and rollback receive distinct idempotency keys derived from that operation ID. A handler must make each action idempotent for the supplied key. Authorization grants are recorded with principal, policy, action, and grant time.
 
-Call ReconcileEngine::recover() once during process bootstrap. Recovery re-observes persisted desired resources and reapplies only missing or drifted resources. ResourceHandler implementations must make apply idempotent for the same resource ID and revision. If a process stops after an external side effect but before snapshot persistence, recovery may repeat that apply. This is at-least-once recovery, not exactly-once execution.
+The snapshot generation increments for every persisted transition. FileStateStore writes a schema-v1 envelope; additive operation fields have serde defaults so earlier snapshots remain readable. Pre-envelope JSON snapshots are upgraded on first load. Unsupported future schemas are rejected without overwriting the state file.
 
-A submitted batch is **upsert-only**. Resources omitted from a batch are retained; omission does not request deletion. The operation journal retains the most recent 1,024 terminal outcomes. It is not a write-ahead log and does not preserve intermediate phases or guarantee exactly-once recovery.
+Call ReconcileEngine::recover() once during process bootstrap. If an operation was interrupted after its pre-apply state was persisted, recovery first re-observes the resource. If the desired state is already present, the pending operation is finalized without reapplying. Otherwise, an interrupted apply is resumed with the same operation identity and idempotency key. An interrupted rollback is resumed against its captured pre-change observation. Terminal Failed or RolledBack outcomes are surfaced for explicit reconciliation instead of being retried on every process boot. This remains at-least-once execution with handler-enforced idempotency, not exactly-once execution.
 
-FileStateStore is a local single-writer store. Calls through one ReconcileEngine instance are serialized; use one engine instance for a given store. Atomic replacement protects a snapshot from partial file writes, but cross-process coordination, retry/backoff, dependency ordering, automatic scheduling, privileged mutation, and crash-safe write-ahead logging are not implemented.
+A submitted batch is **upsert-only**. Resources omitted from a batch are retained; omission does not request deletion. The operation journal upserts by stable operation ID, retains in-flight operations, and prunes the oldest terminal outcomes beyond 1,024 entries.
+
+FileStateStore is a local single-writer store. Calls through one ReconcileEngine instance are serialized; use one engine instance for a given store. Atomic replacement protects a snapshot from partial file writes, and the pre-apply operation transition is persisted before side effects. This is not a general-purpose write-ahead log: cross-process coordination, dependency ordering, automatic scheduling, and privileged mutation handlers remain unimplemented.
 
 ## Linux host inspection
 

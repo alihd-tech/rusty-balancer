@@ -61,7 +61,7 @@ HTTP, HTTPS, and HTTP/3 share the application routing and policy path. HTTP/3 is
 1. balancer-cli parses the command-line arguments and selects the TOML file.
 2. balancer-config deserializes the file with unknown-field rejection and validates route, pool, listener, certificate, resource constraints, and runtime.state_file.
 3. TLS material and the management token are validated when those features are configured.
-4. Before binding listeners, the CLI composes RuntimeLifecycle, LinuxHost, FileStateStore, and the currently read-only resource handler. It inspects host identity and runs persisted-state recovery.
+4. Before binding listeners, the CLI composes RuntimeLifecycle, LinuxHost, FileStateStore, an empty ResourceHandlerRegistry, and ReadOnlyAuthorizer. It inspects host identity and runs persisted-state recovery.
 5. A fatal host-inspection or state-store error aborts startup. Resource-level recovery failures produce a visible degraded host-runtime phase without conflating it with data-plane readiness.
 6. The process binds the HTTP listener and any configured TLS, management, TCP, UDP, and HTTP/3 listeners. The HTTP runtime builds route state, upstream pools, health-check workers, rate limiters, caches, and the shared request-admission semaphore.
 7. SIGINT or SIGTERM transitions host-runtime status to stopping, cancels transport and QUIC work, and requests a 30-second drain from HTTP, HTTPS, and management listeners. Successful completion marks the lifecycle stopped; fatal server errors mark it failed.
