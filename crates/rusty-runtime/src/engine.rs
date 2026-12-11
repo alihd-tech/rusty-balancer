@@ -389,9 +389,10 @@ mod tests {
         let recovered = store.snapshot();
         assert_eq!(recovered.generation, 7);
         assert_eq!(recovered.desired.get(&desired.id), Some(&desired));
+        let expected_fingerprint = fingerprint(&desired.spec);
         assert_eq!(
             recovered.observed.get(&desired.id).map(|state| state.fingerprint.as_str()),
-            Some(fingerprint(&desired.spec).as_str())
+            Some(expected_fingerprint.as_str())
         );
         assert_eq!(
             recovered.operations.operations.last().map(|operation| &operation.phase),

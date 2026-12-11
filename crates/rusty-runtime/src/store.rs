@@ -1,4 +1,5 @@
 use crate::model::RuntimeSnapshot;
+use serde::{Deserialize, Serialize};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -233,8 +234,24 @@ mod tests {
             &path,
             serde_json::to_vec(&serde_json::json!({
                 "generation": 4,
-                "desired": {},
-                "observed": {}
+                "desired": {
+                    "service:web": {
+                        "id": "service:web",
+                        "kind": "service",
+                        "revision": 4,
+                        "spec": {"command": "web"}
+                    }
+                },
+                "observed": {},
+                "operations": {
+                    "operations": [{
+                        "id": "operation-4",
+                        "revision": 4,
+                        "phase": "committed",
+                        "started_unix_ms": 4000,
+                        "detail": null
+                    }]
+                }
             }))
             .unwrap(),
         )
@@ -245,7 +262,9 @@ mod tests {
         let snapshot = store.load().await.unwrap();
 
         assert_eq!(snapshot.generation, 4);
-        assert!(snapshot.operations.operations.is_empty());
+        assert_eq!(snapshot.desired.len(), 1);
+        assert_eq!(snapshot.operations.operations.len(), 1);
+        assert_eq!(snapshot.operations.operations[0].id, "operation-4");
 
         let persisted: serde_json::Value =
             serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
