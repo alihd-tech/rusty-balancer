@@ -33,6 +33,9 @@ done
 grep -q '"live":true' "$tmp/live"
 [[ "$(curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' "$base/metrics")" == 401 ]]
 admin -f "$base/v1/status" | grep -q '"revision":1'
+admin -f "$base/v1/status" | grep -q '"host_runtime":'
+admin -f "$base/v1/host-runtime" | grep -q '"phase":"ready"'
+admin -f "$base/health/host-runtime" | grep -q '"phase":"ready"'
 # Exercise the native operator CLI against the same authenticated loopback API.
 target/debug/rusty-balancer --config "$tmp/config.toml" status | grep -q 'Configuration revision: 1'
 target/debug/rusty-balancer --config "$tmp/config.toml" --json status | grep -q '"revision": 1'
