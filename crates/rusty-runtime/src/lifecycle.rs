@@ -201,7 +201,10 @@ impl RuntimeStatusHandle {
                 )
             });
             if matches!(status.phase, RuntimePhase::Ready | RuntimePhase::Degraded) {
-                let recovery_failed = status.recovery.as_ref().is_some_and(|recovery| recovery.failed > 0);
+                let recovery_failed = status
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|recovery| recovery.failed > 0);
                 status.phase = if handlers_unavailable || recovery_failed {
                     RuntimePhase::Degraded
                 } else {
@@ -586,6 +589,54 @@ mod tests {
                 "state": "running"
             }),
         }
+    }
+
+    #[test]
+    fn handler_availability_tracks_host_evidence_and_platform_support() {
+        let capabilities = ResourceHandlerCapabilities {
+            kind: ResourceKind::Service,
+            schema_version: ServiceSpec::SCHEMA_VERSION,
+            can_observe: true,
+            can_apply: true,
+            can_rollback: true,
+            supported_platforms: vec!["linux".into()],
+            required_host_capabilities: vec!["host.linux.service_manager.systemd".into()],
+        };
+        let status = RuntimeStatusHandle::with_handler_capabilities(vec![capabilities]);
+        let identity = HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test-kernel".into(),
+        };
+        let mut snapshot = HostCapabilitySnapshot::unknown(&identity);
+        snapshot.capabilities.insert(
+            "host.linux.service_manager.systemd".into(),
+            crate::host::HostCapabilityEvidence {
+                state: CapabilityState::Available,
+                source: "/run/systemd/system".into(),
+                detail: Some("systemd runtime directory exists".into()),
+            },
+        );
+
+        status.set_host_capabilities(snapshot.clone());
+        assert_eq!(
+            status.snapshot().handler_availability[0].state,
+            HandlerAvailabilityState::Available
+        );
+
+        snapshot.capabilities.get_mut("host.linux.service_manager.systemd").unwrap().state =
+            CapabilityState::Degraded;
+        status.set_host_capabilities(snapshot.clone());
+        assert_eq!(
+            status.snapshot().handler_availability[0].state,
+            HandlerAvailabilityState::Degraded
+        );
+
+        snapshot.platform = "freebsd".into();
+        status.set_host_capabilities(snapshot);
+        assert_eq!(
+            status.snapshot().handler_availability[0].state,
+            HandlerAvailabilityState::Unsupported
+        );
     }
 
     #[tokio::test]
