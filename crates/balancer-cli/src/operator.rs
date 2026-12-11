@@ -514,15 +514,22 @@ async fn doctor(client: &ManagementClient, json_output: bool) -> Result<()> {
     let (ready_status, ready) = client
         .json_with_status(Method::GET, "/health/ready", None)
         .await?;
+    let (host_status, host_runtime) = client
+        .json_with_status(Method::GET, "/health/host-runtime", None)
+        .await?;
     let snapshot = client.json(Method::GET, "/v1/status", None).await?;
     let live_ok = live_status.is_success() && live.get("live") == Some(&Value::Bool(true));
     let ready_ok = ready_status.is_success() && ready.get("ready") == Some(&Value::Bool(true));
+    let host_runtime_phase = host_runtime.get("phase").and_then(Value::as_str);
+    let host_runtime_ok = host_status.is_success() && host_runtime_phase == Some("ready");
     if json_output {
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
                 "live": live_ok,
-                "ready": ready_ok,
+                "data_plane_ready": ready_ok,
+                "host_runtime_ready": host_runtime_ok,
+                "host_runtime_phase": host_runtime_phase,
                 "revision": snapshot.get("revision"),
                 "in_flight": snapshot.get("in_flight")
             }))?
@@ -533,8 +540,12 @@ async fn doctor(client: &ManagementClient, json_output: bool) -> Result<()> {
             if live_ok { "live" } else { "unavailable" }
         );
         println!(
-            "Runtime readiness: {}",
+            "Data-plane readiness: {}",
             if ready_ok { "ready" } else { "not ready" }
+        );
+        println!(
+            "Host-runtime readiness: {}",
+            host_runtime_phase.unwrap_or("unknown")
         );
         if let Some(revision) = snapshot.get("revision") {
             println!("Configuration revision: {revision}");
@@ -546,7 +557,11 @@ async fn doctor(client: &ManagementClient, json_output: bool) -> Result<()> {
     ensure!(live_ok, "management API liveness check failed");
     ensure!(
         ready_ok,
-        "runtime is live but not ready; inspect upstream health and routes"
+        "data plane is live but not ready; inspect upstream health and routes"
+    );
+    ensure!(
+        host_runtime_ok,
+        "host runtime is not ready; inspect /v1/host-runtime and runtime recovery outcomes"
     );
     Ok(())
 }
@@ -556,7 +571,7 @@ fn print_status(value: &Value, json_output: bool) -> Result<()> {
         print_json(value)
     } else {
         println!(
-            "Runtime: {}",
+            "Data plane: {}",
             if value.get("ready") == Some(&Value::Bool(true)) {
                 "ready"
             } else {
@@ -567,6 +582,35 @@ fn print_status(value: &Value, json_output: bool) -> Result<()> {
         println!("In-flight requests: {}", value["in_flight"]);
         println!("Pools: {}", value["pools"].as_array().map_or(0, Vec::len));
         println!("Routes: {}", value["routes"].as_array().map_or(0, Vec::len));
+
+        let host_runtime = &value["host_runtime"];
+        println!(
+            "Host runtime: {}",
+            host_runtime["phase"].as_str().unwrap_or("disabled")
+        );
+        if let Some(platform) = host_runtime["host"]["platform"].as_str() {
+            println!(
+                "Host: {} ({})",
+                platform,
+                host_runtime["host"]["kernel_release"]
+                    .as_str()
+                    .unwrap_or("unknown")
+            );
+        }
+        if let Some(recovery) = host_runtime["recovery"].as_object() {
+            println!(
+                "Recovery: applied={} unchanged={} failed={}",
+                recovery.get("applied").and_then(Value::as_u64).unwrap_or(0),
+                recovery
+                    .get("unchanged")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                recovery.get("failed").and_then(Value::as_u64).unwrap_or(0)
+            );
+        }
+        if let Some(error) = host_runtime["error"].as_str() {
+            println!("Host runtime error: {error}");
+        }
         Ok(())
     }
 }

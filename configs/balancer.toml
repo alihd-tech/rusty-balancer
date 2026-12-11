@@ -1,6 +1,9 @@
 listen = "127.0.0.1:8080"
 upstream_timeout_ms = 5000
 
+[runtime]
+state_file = "state/runtime.json"
+
 [pools.app]
 algorithm = "weighted_round_robin"
 

@@ -19,6 +19,7 @@ The top-level sections are:
 | `admin` | No | Optional authenticated management listener |
 | `transport` | No | Independent TCP and UDP forwarding listeners |
 | `http3` | No | Optional QUIC/HTTP/3 listener |
+| `runtime` | No | Host-runtime state persistence and bootstrap |
 
 A minimal static-site configuration:
 
@@ -40,6 +41,21 @@ Start it:
 ```bash
 rusty-balancer --config ./balancer.toml serve
 ```
+
+## Runtime state and bootstrap
+
+The host runtime starts before network listeners are activated. It inspects Linux host identity, loads the versioned state snapshot, and runs restart recovery. The default state file is relative to the process working directory:
+
+```toml
+[runtime]
+state_file = "state/runtime.json"
+```
+
+The parent directory is created when the state is first saved. On Unix, the state file is created with mode 0600. The systemd example runs with a private state directory and a restrictive umask. Keep this file on persistent local storage; do not place it in a static-content directory or a shared temporary directory.
+
+Changing runtime.state_file requires a process restart. The runtime state path is deliberately excluded from in-memory configuration reloads. A missing file starts with an empty snapshot; unsupported future schema versions or unreadable state fail startup rather than silently discarding persisted state.
+
+The current CLI registers only read-only host inspection. No host-resource mutation handler is active. If persisted desired resources require an unregistered handler, host-runtime recovery is reported as degraded while the independent networking data plane can continue serving. See the Host runtime architecture guide for the lifecycle and safety boundary.
 
 ## HTTP upstream pools
 

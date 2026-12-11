@@ -58,14 +58,15 @@ HTTP, HTTPS, and HTTP/3 share the application routing and policy path. HTTP/3 is
 
 ## Startup and configuration lifecycle
 
-1. `balancer-cli` parses the command-line arguments and selects the TOML file.
-2. `balancer-config` deserializes the file with unknown-field rejection and validates route, pool, listener, certificate, and resource constraints.
+1. balancer-cli parses the command-line arguments and selects the TOML file.
+2. balancer-config deserializes the file with unknown-field rejection and validates route, pool, listener, certificate, resource constraints, and runtime.state_file.
 3. TLS material and the management token are validated when those features are configured.
-4. The process binds the HTTP listener and any configured TLS, management, TCP, UDP, and HTTP/3 listeners.
-5. The HTTP runtime builds route state, upstream pools, health-check workers, rate limiters, caches, and the shared request-admission semaphore.
-6. SIGINT or SIGTERM initiates graceful shutdown. HTTP, HTTPS, and management listeners receive a 30-second drain window; TCP sessions are drained for up to 30 seconds, while UDP and QUIC sessions are closed during shutdown.
+4. Before binding listeners, the CLI composes RuntimeLifecycle, LinuxHost, FileStateStore, and the currently read-only resource handler. It inspects host identity and runs persisted-state recovery.
+5. A fatal host-inspection or state-store error aborts startup. Resource-level recovery failures produce a visible degraded host-runtime phase without conflating it with data-plane readiness.
+6. The process binds the HTTP listener and any configured TLS, management, TCP, UDP, and HTTP/3 listeners. The HTTP runtime builds route state, upstream pools, health-check workers, rate limiters, caches, and the shared request-admission semaphore.
+7. SIGINT or SIGTERM transitions host-runtime status to stopping, cancels transport and QUIC work, and requests a 30-second drain from HTTP, HTTPS, and management listeners. Successful completion marks the lifecycle stopped; fatal server errors mark it failed.
 
-Configuration is validated before listeners start. The parser enforces a 1 MiB file limit, strict field names, unique route identities, supported endpoint schemes, and aggregate resource budgets.
+The host-runtime state file defaults to state/runtime.json, relative to the process working directory. It is a restart-only setting. Data-plane readiness and host-runtime readiness are reported independently through the authenticated management API.
 
 ## HTTP request path
 
@@ -204,7 +205,9 @@ The management metrics include request/response counters, cancellations, respons
 
 | Crate | Architectural responsibility |
 | --- | --- |
-| `balancer-cli` | Process entry point, configuration selection, listener startup, and shutdown coordination |
+| `balancer-cli` | Process entry point, runtime bootstrap composition, listener startup, cancellation, and shutdown coordination |
+| `rusty-runtime` | Host-independent desired state, versioned persistence, reconciliation, recovery, and lifecycle reporting |
+| `rusty-host-linux` | Linux host identity, capability, and inventory inspection without host mutation |
 | `balancer-config` | TOML model, defaults, and validation |
 | `balancer-http` | HTTP dispatch, route selection, middleware composition, and immutable runtime generations |
 | `balancer-proxy` | HTTP/1.1 upstream client, health probes, and WebSocket relay |

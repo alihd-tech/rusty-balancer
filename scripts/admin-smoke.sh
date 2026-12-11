@@ -32,11 +32,32 @@ for _ in $(seq 1 50); do
 done
 grep -q '"live":true' "$tmp/live"
 [[ "$(curl --noproxy '*' --max-time 5 -s -o /dev/null -w '%{http_code}' "$base/metrics")" == 401 ]]
+echo "checking management status contract"
 admin -f "$base/v1/status" | grep -q '"revision":1'
+admin -f "$base/v1/status" | grep -q '"host_runtime":'
+echo "checking /v1/host-runtime"
+admin -f "$base/v1/host-runtime" >"$tmp/host-runtime"
+grep -q '"phase":"ready"' "$tmp/host-runtime"
+echo "checking /health/host-runtime"
+host_health_code="$(curl --noproxy '*' --max-time 5 -sS -o "$tmp/host-health" -w '%{http_code}' -H "Authorization: Bearer $token" "$base/health/host-runtime")"
+echo "host-runtime health HTTP status: $host_health_code"
+[[ "$host_health_code" == 200 ]]
+grep -q '"phase":"ready"' "$tmp/host-health"
+echo "host-runtime readiness check passed"
 # Exercise the native operator CLI against the same authenticated loopback API.
-target/debug/rusty-balancer --config "$tmp/config.toml" status | grep -q 'Configuration revision: 1'
-target/debug/rusty-balancer --config "$tmp/config.toml" --json status | grep -q '"revision": 1'
-target/debug/rusty-balancer --config "$tmp/config.toml" doctor | grep -q 'Runtime readiness: ready'
+echo "checking native operator status"
+status_output="$(target/debug/rusty-balancer --config "$tmp/config.toml" status)"
+printf '%s\n' "$status_output"
+grep -q 'Configuration revision: 1' <<<"$status_output"
+echo "checking native operator JSON status"
+json_status="$(target/debug/rusty-balancer --config "$tmp/config.toml" --json status)"
+printf '%s\n' "$json_status"
+grep -q '"revision": 1' <<<"$json_status"
+echo "checking native operator doctor"
+doctor_output="$(target/debug/rusty-balancer --config "$tmp/config.toml" doctor)"
+printf '%s\n' "$doctor_output"
+grep -q 'Data-plane readiness: ready' <<<"$doctor_output"
+grep -q 'Host-runtime readiness: ready' <<<"$doctor_output"
 target/debug/rusty-balancer --config "$tmp/config.toml" routes list | grep -q 'destination=static'
 target/debug/rusty-balancer --config "$tmp/config.toml" upstreams health | grep -q 'Upstream health'
 target/debug/rusty-balancer --config "$tmp/config.toml" certificates list | grep -q 'TLS: disabled'
@@ -60,4 +81,9 @@ target/debug/rusty-balancer --config "$tmp/config.toml" config reload | grep -q 
 [[ "$(admin -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"expected_revision":2}' "$base/v1/config/reload")" == 409 ]]
 target/debug/rusty-balancer --config "$tmp/config.toml" config rollback --expected-revision 3 | grep -q 'Configuration revision: 4'
 target/debug/rusty-balancer --config "$tmp/config.toml" cache purge --expected-revision 4 | grep -q 'Entries removed: 0'
-echo 'Management and operator CLI smoke checks passed'
+kill -TERM "$pid"
+timeout 40s bash -c 'while ! grep -q "host runtime shutdown completed" "$1"; do sleep 0.1; done' _ "$tmp/log"
+wait "$pid"
+pid=''
+grep -q 'host runtime entering graceful shutdown' "$tmp/log"
+echo 'Management, operator CLI, and graceful shutdown smoke checks passed'

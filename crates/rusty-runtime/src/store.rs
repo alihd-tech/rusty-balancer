@@ -156,11 +156,15 @@ impl StateStore for FileStateStore {
                     snapshot: snapshot.clone(),
                 };
                 let bytes = serde_json::to_vec_pretty(&persisted)?;
-                let mut file = tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temporary_path)
-                    .await?;
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let file = options.open(&temporary_path)?;
+                let mut file = tokio::fs::File::from_std(file);
                 file.write_all(&bytes).await?;
                 file.sync_all().await?;
                 drop(file);
@@ -213,6 +217,13 @@ mod tests {
 
         store.save(&snapshot).await.unwrap();
         assert_eq!(store.load().await.unwrap(), snapshot);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
         tokio::fs::remove_dir_all(directory).await.unwrap();
     }

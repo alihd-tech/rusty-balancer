@@ -1,4 +1,5 @@
 mod operator;
+mod runtime;
 
 use anyhow::{Context, Result};
 use balancer_config::Config;
@@ -56,6 +57,7 @@ async fn main() -> Result<()> {
                 .as_ref()
                 .map(|admin| balancer_api::Token::load(&admin.token_file))
                 .transpose()?;
+            rusty_runtime::FileStateStore::new(config.runtime.state_file.clone())?;
             println!("configuration is valid");
             Ok(())
         }
@@ -78,6 +80,30 @@ async fn serve(
     config_path: PathBuf,
     token: Option<balancer_api::Token>,
 ) -> Result<()> {
+    let state_file = config.runtime.state_file.clone();
+    let runtime = rusty_runtime::RuntimeLifecycle::bootstrap(
+        rusty_host_linux::LinuxHost::default(),
+        runtime::ReadOnlyResourceHandler,
+        rusty_runtime::FileStateStore::new(state_file.clone())?,
+    )
+    .await
+    .context("bootstrap host runtime before listener activation")?;
+    let runtime_status = runtime.status();
+    let runtime_snapshot = runtime_status.snapshot();
+    tracing::info!(
+        phase = ?runtime_snapshot.phase,
+        host_platform = runtime_snapshot.host.as_ref().map(|host| host.platform.as_str()).unwrap_or("unknown"),
+        kernel_release = runtime_snapshot.host.as_ref().map(|host| host.kernel_release.as_str()).unwrap_or("unknown"),
+        state_file = %state_file.display(),
+        "host runtime bootstrap completed"
+    );
+    if runtime_snapshot.phase == rusty_runtime::RuntimePhase::Degraded {
+        tracing::warn!(
+            failed_resources = runtime_snapshot.recovery.as_ref().map_or(0, |summary| summary.failed),
+            "host runtime recovery is degraded; the networking data plane remains independently available"
+        );
+    }
+
     let address = config.listen;
     let public_connections = Arc::new(Semaphore::new(config.traffic.max_connections));
     let tls = config.tls.clone();
@@ -109,16 +135,29 @@ async fn serve(
             Ok(listener)
         })
         .transpose()?;
-    let management_app =
-        token.map(|token| balancer_api::router(control, token, config_path, manual.clone()));
+    let management_app = token.map(|token| {
+        balancer_api::router_with_runtime(
+            control,
+            token,
+            config_path,
+            manual.clone(),
+            Some(runtime_status.clone()),
+        )
+    });
     let http_handle = axum_server::Handle::new();
     let https_handle = axum_server::Handle::new();
     let admin_handle = axum_server::Handle::new();
     let admin_shutdown = admin_handle.clone();
     let http_shutdown = http_handle.clone();
     let https_shutdown = https_handle.clone();
+    let shutdown_status = runtime_status.clone();
     let signal = tokio::spawn(async move {
         shutdown().await;
+        shutdown_status.mark_stopping();
+        tracing::info!(
+            phase = ?shutdown_status.snapshot().phase,
+            "host runtime entering graceful shutdown"
+        );
         stop.cancel();
         http_shutdown.graceful_shutdown(Some(Duration::from_secs(30)));
         https_shutdown.graceful_shutdown(Some(Duration::from_secs(30)));
@@ -191,7 +230,15 @@ async fn serve(
         http3
     );
     signal.abort();
-    result?;
+    if let Err(error) = result {
+        runtime_status.mark_failed(error.to_string());
+        return Err(error);
+    }
+    runtime_status.mark_stopped();
+    tracing::info!(
+        phase = ?runtime_status.snapshot().phase,
+        "host runtime shutdown completed"
+    );
     Ok(())
 }
 

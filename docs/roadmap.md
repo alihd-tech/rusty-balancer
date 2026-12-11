@@ -48,6 +48,8 @@ Planned work:
 
 **Goal:** close operational gaps that matter under slow, overloaded, or partially failing networks.
 
+Delivered foundation: the host-independent runtime is bootstrapped before listener activation, persisted state is recovered on startup, and host-runtime readiness is reported separately from data-plane readiness. Resource mutation remains disabled until typed, authorized handlers and rollback contracts are implemented.
+
 Planned work:
 
 - Add explicit socket-write and downstream backpressure deadlines.
