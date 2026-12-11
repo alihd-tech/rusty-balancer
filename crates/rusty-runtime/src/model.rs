@@ -472,7 +472,7 @@ fn valid_upstream(value: &str) -> bool {
         return false;
     }
     let authority = remainder
-        .split(|ch| matches!(ch, '/' | '?' | '#'))
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
     !authority.is_empty()

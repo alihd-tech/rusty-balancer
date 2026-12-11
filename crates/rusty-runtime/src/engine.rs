@@ -28,6 +28,17 @@ pub struct ReconcileReport {
     pub failed: Vec<(ResourceId, String)>,
 }
 
+struct RollbackRequest<'a> {
+    handler: &'a dyn crate::handler::ErasedResourceHandler,
+    resource: &'a DesiredResource,
+    capabilities: &'a ResourceHandlerCapabilities,
+    principal: &'a ExecutionPrincipal,
+    operation: &'a mut RuntimeOperation,
+    before: Option<ObservedResource>,
+    required_host_capabilities: Vec<String>,
+    cause: String,
+}
+
 impl<S: StateStore> ReconcileEngine<S> {
     pub fn new<A>(handlers: ResourceHandlerRegistry, authorizer: A, store: S) -> Self
     where
@@ -248,14 +259,18 @@ impl<S: StateStore> ReconcileEngine<S> {
                         ));
                     } else {
                         self.rollback_operation(
-                            handler,
-                            resource,
-                            &capabilities,
-                            &principal,
-                            &mut operation,
-                            before,
-                            capabilities.required_host_capabilities.clone(),
-                            "resuming an interrupted rollback".into(),
+                            RollbackRequest {
+                                handler,
+                                resource,
+                                capabilities: &capabilities,
+                                principal: &principal,
+                                operation: &mut operation,
+                                before,
+                                required_host_capabilities: capabilities
+                                    .required_host_capabilities
+                                    .clone(),
+                                cause: "resuming an interrupted rollback".into(),
+                            },
                             &mut report,
                             &mut snapshot,
                             &mut persisted,
@@ -459,14 +474,16 @@ impl<S: StateStore> ReconcileEngine<S> {
                 let detail = format!("apply failed: {error}");
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
-                    handler,
-                    resource,
-                    &capabilities,
-                    &principal,
-                    &mut operation,
-                    before_for_rollback,
-                    required_capabilities,
-                    detail,
+                    RollbackRequest {
+                        handler,
+                        resource,
+                        capabilities: &capabilities,
+                        principal: &principal,
+                        operation: &mut operation,
+                        before: before_for_rollback,
+                        required_host_capabilities: required_capabilities,
+                        cause: detail,
+                    },
                     &mut report,
                     &mut snapshot,
                     &mut persisted,
@@ -498,14 +515,16 @@ impl<S: StateStore> ReconcileEngine<S> {
                     let before_for_rollback = operation.before.clone();
 
                     self.rollback_operation(
-                        handler,
-                        resource,
-                        &capabilities,
-                        &principal,
-                        &mut operation,
-                        before_for_rollback,
-                        required_capabilities,
-                        detail,
+                        RollbackRequest {
+                            handler,
+                            resource,
+                            capabilities: &capabilities,
+                            principal: &principal,
+                            operation: &mut operation,
+                            before: before_for_rollback,
+                            required_host_capabilities: required_capabilities,
+                            cause: detail,
+                        },
                         &mut report,
                         &mut snapshot,
                         &mut persisted,
@@ -543,14 +562,16 @@ impl<S: StateStore> ReconcileEngine<S> {
                     let before_for_rollback = operation.before.clone();
 
                     self.rollback_operation(
-                        handler,
-                        resource,
-                        &capabilities,
-                        &principal,
-                        &mut operation,
-                        before_for_rollback,
-                        required_capabilities,
-                        detail,
+                        RollbackRequest {
+                            handler,
+                            resource,
+                            capabilities: &capabilities,
+                            principal: &principal,
+                            operation: &mut operation,
+                            before: before_for_rollback,
+                            required_host_capabilities: required_capabilities,
+                            cause: detail,
+                        },
                         &mut report,
                         &mut snapshot,
                         &mut persisted,
@@ -562,14 +583,16 @@ impl<S: StateStore> ReconcileEngine<S> {
                     let before_for_rollback = operation.before.clone();
 
                     self.rollback_operation(
-                        handler,
-                        resource,
-                        &capabilities,
-                        &principal,
-                        &mut operation,
-                        before_for_rollback,
-                        required_capabilities,
-                        detail,
+                        RollbackRequest {
+                            handler,
+                            resource,
+                            capabilities: &capabilities,
+                            principal: &principal,
+                            operation: &mut operation,
+                            before: before_for_rollback,
+                            required_host_capabilities: required_capabilities,
+                            cause: detail,
+                        },
                         &mut report,
                         &mut snapshot,
                         &mut persisted,
@@ -603,18 +626,21 @@ impl<S: StateStore> ReconcileEngine<S> {
 
     async fn rollback_operation(
         &self,
-        handler: &dyn crate::handler::ErasedResourceHandler,
-        resource: &DesiredResource,
-        capabilities: &ResourceHandlerCapabilities,
-        principal: &ExecutionPrincipal,
-        operation: &mut RuntimeOperation,
-        before: Option<ObservedResource>,
-        required_host_capabilities: Vec<String>,
-        cause: String,
+        request: RollbackRequest<'_>,
         report: &mut ReconcileReport,
         snapshot: &mut RuntimeSnapshot,
         persisted: &mut RuntimeSnapshot,
     ) -> Result<(), StoreError> {
+        let RollbackRequest {
+            handler,
+            resource,
+            capabilities,
+            principal,
+            operation,
+            before,
+            required_host_capabilities,
+            cause,
+        } = request;
         if !operation.rollback_allowed || !capabilities.can_rollback {
             snapshot.observed.remove(&resource.id);
             let detail = format!("{cause}; handler or execution plan does not support rollback");
