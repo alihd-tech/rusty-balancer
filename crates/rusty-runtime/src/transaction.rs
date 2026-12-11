@@ -221,11 +221,6 @@ mod tests {
         assert!(!operation.rollback_allowed);
         assert!(operation.plan.is_none());
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn legacy_operation_plan_and_authorization_default_target_bindings_to_none() {
@@ -248,4 +243,5 @@ mod tests {
         assert!(authorization.target_fingerprint.is_none());
         assert!(authorization.host_fingerprint.is_none());
     }
+
 }
