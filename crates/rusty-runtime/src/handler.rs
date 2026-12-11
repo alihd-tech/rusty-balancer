@@ -1,5 +1,7 @@
 use crate::{
-    host::{CapabilityState, HostCapabilityGate},
+    host::{
+        CapabilityState, HostCapabilityGate, HostExecutionContext, TargetIdentity,
+    },
     model::{
         DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
     },
@@ -52,6 +54,7 @@ pub struct ExecutionPlan {
     pub reversible: bool,
     #[serde(default)]
     pub required_host_capabilities: Vec<String>,
+    pub target: TargetIdentity,
 }
 
 impl ExecutionPlan {
@@ -61,6 +64,9 @@ impl ExecutionPlan {
                 "execution plan summary must be 1..=512 bytes",
             ));
         }
+        self.target
+            .validate()
+            .map_err(|error| HandlerError::new(format!("invalid target identity: {error}")))?;
         if self.required_host_capabilities.iter().any(|value| {
             value.is_empty()
                 || value.len() > 128
@@ -84,6 +90,8 @@ pub struct OperationContext {
     pub principal: ExecutionPrincipal,
     pub resource_id: crate::model::ResourceId,
     pub revision: u64,
+    pub host_context: Option<HostExecutionContext>,
+    pub target: Option<TargetIdentity>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -124,6 +132,8 @@ pub struct AuthorizationRequest {
     pub revision: u64,
     pub required_host_capabilities: Vec<String>,
     pub supported_platforms: Vec<String>,
+    pub host_context: Option<HostExecutionContext>,
+    pub target: Option<TargetIdentity>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -182,6 +192,31 @@ impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A
         request: &AuthorizationRequest,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         let snapshot = self.gate.snapshot();
+        if matches!(request.action, OperationAction::Apply | OperationAction::Rollback) {
+            let Some(target) = request.target.as_ref() else {
+                return Err(AuthorizationError::new(
+                    "mutating authorization requires a target-scoped identity",
+                ));
+            };
+            let Some(host_context) = request.host_context.as_ref() else {
+                return Err(AuthorizationError::new(
+                    "mutating authorization requires a captured host execution context",
+                ));
+            };
+            if !host_context.is_complete() || host_context.validate().is_err() {
+                return Err(AuthorizationError::new(
+                    "mutating authorization requires a complete, valid host execution context",
+                ));
+            }
+            if target.resource_kind != request.kind || target.resource_id != request.resource_id {
+                return Err(AuthorizationError::new(
+                    "target identity does not match the authorized resource",
+                ));
+            }
+            target
+                .validate()
+                .map_err(|error| AuthorizationError::new(format!("invalid target identity: {error}")))?;
+        }
         if !request.supported_platforms.is_empty()
             && !request
                 .supported_platforms
@@ -598,7 +633,58 @@ mod tests {
             revision: 1,
             required_host_capabilities: vec!["host.linux.capability.net_admin.effective".into()],
             supported_platforms: vec!["linux".into()],
+            host_context: Some(HostExecutionContext {
+                platform: "linux".into(),
+                kernel_release: "test".into(),
+                boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
+                namespaces: vec![
+                    crate::host::NamespaceIdentity { kind: "mnt".into(), inode: 10 },
+                    crate::host::NamespaceIdentity { kind: "net".into(), inode: 11 },
+                    crate::host::NamespaceIdentity { kind: "pid".into(), inode: 12 },
+                ],
+                cgroup_membership: Some("0::/".into()),
+                observed_at_unix_ms: 1,
+            }),
+            target: Some(TargetIdentity::new(
+                ResourceKind::Network,
+                crate::model::ResourceId("network:wan0".into()),
+                "netdev:eth0",
+                crate::host::TargetScope::NetworkInterface {
+                    name: "eth0".into(),
+                    ifindex: 2,
+                    namespace_inode: 11,
+                },
+            )),
         }
+    }
+
+    #[test]
+    fn capability_gate_rejects_mutations_without_target_scope() {
+        let identity = crate::host::HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test".into(),
+        };
+        let gate = HostCapabilityGate::new(crate::host::HostCapabilitySnapshot::unknown(&identity));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        let mut request = authorization_request();
+        request.target = None;
+        let error = authorizer.authorize(&request).unwrap_err();
+        assert!(error.message.contains("target-scoped"));
+    }
+
+    #[test]
+    fn capability_gate_rejects_target_resource_mismatch() {
+        let identity = crate::host::HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test".into(),
+        };
+        let gate = HostCapabilityGate::new(crate::host::HostCapabilitySnapshot::unknown(&identity));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        let mut request = authorization_request();
+        request.target.as_mut().unwrap().resource_id =
+            crate::model::ResourceId("network:other".into());
+        let error = authorizer.authorize(&request).unwrap_err();
+        assert!(error.message.contains("does not match"));
     }
 
     #[test]
