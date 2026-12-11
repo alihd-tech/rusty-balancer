@@ -1348,7 +1348,8 @@ mod tests {
             let before = before.cloned();
             let fail_rollback = self.fail_rollback;
             Box::pin(async move {
-                assert!(context.idempotency_key.ends_with(":rollback"));
+                assert!(context.idempotency_key.contains(":rollback:"));
+                assert!(context.target.is_some());
                 rollback_count.fetch_add(1, Ordering::Relaxed);
                 if fail_rollback {
                     return Err(HandlerError::new("injected rollback failure"));
@@ -1704,7 +1705,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupted_apply_is_completed_from_observed_state_without_reapplying() {
+    async fn legacy_interrupted_apply_without_target_identity_fails_closed() {
         let store = MemoryStore::default();
         let desired = desired_resource();
         let operation_id = operation_id(&desired);
@@ -1738,11 +1739,13 @@ mod tests {
 
         let report = engine.recover().await.unwrap();
 
-        assert_eq!(report.unchanged, 1);
+        assert_eq!(report.unchanged, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("target-scoped execution plan"));
         assert_eq!(apply_count.load(Ordering::Relaxed), 0);
         assert_eq!(
             store.snapshot().operations.operations[0].phase,
-            OperationPhase::Committed
+            OperationPhase::Failed
         );
     }
 
