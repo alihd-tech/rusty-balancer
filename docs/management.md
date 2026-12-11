@@ -19,7 +19,8 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9090/v1/status
 | GET | /health/host-runtime | Host-runtime readiness; HTTP 200 only in the ready phase, otherwise 503 |
 | GET | /metrics | Prometheus text metrics |
 | GET | /v1/status | Revision, data-plane readiness, routes, pools, in-flight count, and host-runtime status |
-| GET | /v1/host-runtime | Host identity, lifecycle phase, recovery summary, and fatal error if present |
+| GET | /v1/host-runtime | Host identity, lifecycle phase, recovery summary, registered handler capabilities, and fatal error if present |
+| GET | /v1/host-runtime/capabilities | Registered typed handlers, schema versions, observe/apply/rollback support, and declared host capabilities |
 | GET | /v1/upstreams | Pool endpoint eligibility, observation state, weights and active leases |
 | GET | /v1/routes | Route and cache inventory |
 | GET | /v1/certificates | Configured TLS names/mode, not live issuance/expiry |

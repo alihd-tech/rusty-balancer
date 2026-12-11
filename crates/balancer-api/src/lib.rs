@@ -103,6 +103,10 @@ pub fn router_with_runtime(
         .route("/metrics", get(metrics))
         .route("/v1/status", get(status))
         .route("/v1/host-runtime", get(host_runtime))
+        .route(
+            "/v1/host-runtime/capabilities",
+            get(host_runtime_capabilities),
+        )
         .route("/v1/upstreams", get(upstreams))
         .route("/v1/routes", get(routes))
         .route("/v1/certificates", get(certificates))
@@ -212,6 +216,11 @@ fn runtime_status(api: &Api) -> RuntimeStatus {
 
 async fn host_runtime(State(api): State<Arc<Api>>) -> impl IntoResponse {
     Json(runtime_status(&api))
+}
+
+async fn host_runtime_capabilities(State(api): State<Arc<Api>>) -> impl IntoResponse {
+    let status = runtime_status(&api);
+    Json(json!({ "handlers": status.handler_capabilities }))
 }
 
 async fn host_runtime_ready(State(api): State<Arc<Api>>) -> Response {
@@ -363,6 +372,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(host_runtime.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let capabilities = app
+            .clone()
+            .oneshot(authorized("/v1/host-runtime/capabilities"))
+            .await
+            .unwrap();
+        assert_eq!(capabilities.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(capabilities.into_body(), 4096)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["handlers"], json!([]));
 
         let status = app.oneshot(authorized("/v1/status")).await.unwrap();
         assert_eq!(status.status(), StatusCode::OK);

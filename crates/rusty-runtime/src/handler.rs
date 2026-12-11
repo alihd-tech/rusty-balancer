@@ -1,0 +1,525 @@
+use crate::{
+    model::{
+        DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
+    },
+    transaction::OperationAction,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub type HandlerFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, HandlerError>> + Send + 'a>>;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceHandlerCapabilities {
+    pub kind: ResourceKind,
+    pub schema_version: u32,
+    pub can_observe: bool,
+    pub can_apply: bool,
+    pub can_rollback: bool,
+    #[serde(default)]
+    pub required_host_capabilities: Vec<String>,
+}
+
+impl ResourceHandlerCapabilities {
+    pub fn read_only(kind: ResourceKind, schema_version: u32) -> Self {
+        Self {
+            kind,
+            schema_version,
+            can_observe: true,
+            can_apply: false,
+            can_rollback: false,
+            required_host_capabilities: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionPlan {
+    pub summary: String,
+    pub reversible: bool,
+    #[serde(default)]
+    pub required_host_capabilities: Vec<String>,
+}
+
+impl ExecutionPlan {
+    pub fn validate(&self) -> Result<(), HandlerError> {
+        if self.summary.trim().is_empty() || self.summary.len() > 512 {
+            return Err(HandlerError::new(
+                "execution plan summary must be 1..=512 bytes",
+            ));
+        }
+        if self.required_host_capabilities.iter().any(|value| {
+            value.is_empty()
+                || value.len() > 128
+                || !value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+        }) {
+            return Err(HandlerError::new(
+                "execution plan contains an invalid host capability identifier",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OperationContext {
+    pub operation_id: String,
+    pub idempotency_key: String,
+    pub action: OperationAction,
+    pub principal: ExecutionPrincipal,
+    pub resource_id: crate::model::ResourceId,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionPrincipal {
+    pub id: String,
+}
+
+impl ExecutionPrincipal {
+    pub fn new(id: impl Into<String>) -> Result<Self, AuthorizationError> {
+        let id = id.into();
+        if id.is_empty()
+            || id.len() > 128
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._:@-".contains(&byte))
+        {
+            return Err(AuthorizationError::new(
+                "principal ID must be 1..=128 safe ASCII characters",
+            ));
+        }
+        Ok(Self { id })
+    }
+
+    pub fn system() -> Self {
+        Self {
+            id: "system:runtime".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthorizationRequest {
+    pub principal: ExecutionPrincipal,
+    pub action: OperationAction,
+    pub resource_id: crate::model::ResourceId,
+    pub kind: ResourceKind,
+    pub revision: u64,
+    pub required_host_capabilities: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuthorizationGrant {
+    pub principal_id: String,
+    pub policy_id: String,
+    pub granted_unix_ms: u128,
+}
+
+pub trait ExecutionAuthorizer: Send + Sync {
+    fn authorize(
+        &self,
+        request: &AuthorizationRequest,
+    ) -> Result<AuthorizationGrant, AuthorizationError>;
+}
+
+/// Default process policy: observation is allowed, but every mutation is denied.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReadOnlyAuthorizer;
+
+impl ExecutionAuthorizer for ReadOnlyAuthorizer {
+    fn authorize(
+        &self,
+        request: &AuthorizationRequest,
+    ) -> Result<AuthorizationGrant, AuthorizationError> {
+        if request.action != OperationAction::Observe {
+            return Err(AuthorizationError::new(format!(
+                "read-only policy denies {:?} for {}",
+                request.action, request.resource_id.0
+            )));
+        }
+        Ok(AuthorizationGrant::new(
+            request.principal.id.clone(),
+            "runtime.read_only",
+        ))
+    }
+}
+
+impl AuthorizationGrant {
+    pub fn new(principal_id: String, policy_id: impl Into<String>) -> Self {
+        Self {
+            principal_id,
+            policy_id: policy_id.into(),
+            granted_unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthorizationError {
+    pub message: String,
+}
+
+impl AuthorizationError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for AuthorizationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AuthorizationError {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandlerError {
+    pub message: String,
+}
+
+impl HandlerError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for HandlerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HandlerError {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RegistryError {
+    DuplicateKind(ResourceKind),
+    CapabilityMismatch(ResourceKind, String),
+}
+
+impl fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DuplicateKind(kind) => write!(f, "a handler for {kind} is already registered"),
+            Self::CapabilityMismatch(kind, message) => {
+                write!(f, "invalid {kind} handler capabilities: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RegistryError {}
+
+/// Implement this trait with a concrete, strongly typed resource specification.
+/// The registry erases the type only at the dispatch boundary.
+pub trait TypedResourceHandler: Send + Sync + 'static {
+    type Spec: ResourceSpecType;
+
+    fn capabilities(&self) -> ResourceHandlerCapabilities;
+
+    fn observe<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, Option<ObservedResource>>;
+
+    fn plan(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        before: Option<&ObservedResource>,
+    ) -> Result<ExecutionPlan, HandlerError>;
+
+    /// Apply must be idempotent for the supplied operation ID and idempotency key.
+    fn apply<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        plan: &'a ExecutionPlan,
+        before: Option<&'a ObservedResource>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, ()>;
+
+    /// Restore the captured pre-change state. None means the resource was absent.
+    fn rollback<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        before: Option<&'a ObservedResource>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, ()>;
+}
+
+pub(crate) trait ErasedResourceHandler: Send + Sync {
+    fn capabilities(&self) -> ResourceHandlerCapabilities;
+    fn observe<'a>(
+        &'a self,
+        desired: &'a DesiredResource,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, Option<ObservedResource>>;
+    fn plan(
+        &self,
+        desired: &DesiredResource,
+        before: Option<&ObservedResource>,
+    ) -> Result<ExecutionPlan, HandlerError>;
+    fn apply<'a>(
+        &'a self,
+        desired: &'a DesiredResource,
+        plan: &'a ExecutionPlan,
+        before: Option<&'a ObservedResource>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, ()>;
+    fn rollback<'a>(
+        &'a self,
+        desired: &'a DesiredResource,
+        before: Option<&'a ObservedResource>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, ()>;
+}
+
+struct TypedHandlerAdapter<H: TypedResourceHandler> {
+    inner: Arc<H>,
+}
+
+impl<H: TypedResourceHandler> TypedHandlerAdapter<H> {
+    fn decode(
+        &self,
+        desired: &DesiredResource,
+    ) -> Result<TypedDesiredResource<H::Spec>, HandlerError> {
+        desired
+            .typed::<H::Spec>()
+            .map_err(|error| HandlerError::new(error.to_string()))
+    }
+}
+
+impl<H: TypedResourceHandler> ErasedResourceHandler for TypedHandlerAdapter<H> {
+    fn capabilities(&self) -> ResourceHandlerCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn observe<'a>(
+        &'a self,
+        desired: &'a DesiredResource,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, Option<ObservedResource>> {
+        Box::pin(async move {
+            let typed = self.decode(desired)?;
+            self.inner.observe(&typed, context).await
+        })
+    }
+
+    fn plan(
+        &self,
+        desired: &DesiredResource,
+        before: Option<&ObservedResource>,
+    ) -> Result<ExecutionPlan, HandlerError> {
+        let typed = self.decode(desired)?;
+        self.inner.plan(&typed, before)
+    }
+
+    fn apply<'a>(
+        &'a self,
+        desired: &'a DesiredResource,
+        plan: &'a ExecutionPlan,
+        before: Option<&'a ObservedResource>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, ()> {
+        Box::pin(async move {
+            let typed = self.decode(desired)?;
+            self.inner.apply(&typed, plan, before, context).await
+        })
+    }
+
+    fn rollback<'a>(
+        &'a self,
+        desired: &'a DesiredResource,
+        before: Option<&'a ObservedResource>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, ()> {
+        Box::pin(async move {
+            let typed = self.decode(desired)?;
+            self.inner.rollback(&typed, before, context).await
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ResourceHandlerRegistry {
+    handlers: BTreeMap<ResourceKind, Arc<dyn ErasedResourceHandler>>,
+}
+
+impl ResourceHandlerRegistry {
+    pub fn register<H: TypedResourceHandler>(&mut self, handler: H) -> Result<(), RegistryError> {
+        let capabilities = handler.capabilities();
+        let kind = H::Spec::KIND;
+
+        if capabilities.kind != kind {
+            return Err(RegistryError::CapabilityMismatch(
+                kind,
+                format!("handler declares kind {}", capabilities.kind),
+            ));
+        }
+        if capabilities.schema_version != H::Spec::SCHEMA_VERSION {
+            return Err(RegistryError::CapabilityMismatch(
+                kind,
+                format!(
+                    "handler schema version {} does not match resource schema version {}",
+                    capabilities.schema_version,
+                    H::Spec::SCHEMA_VERSION
+                ),
+            ));
+        }
+        if !capabilities.can_observe {
+            return Err(RegistryError::CapabilityMismatch(
+                kind,
+                "every handler must support observation for verification and recovery".into(),
+            ));
+        }
+        if capabilities.can_rollback && !capabilities.can_apply {
+            return Err(RegistryError::CapabilityMismatch(
+                kind,
+                "rollback requires apply support".into(),
+            ));
+        }
+        let mut required = capabilities.required_host_capabilities.clone();
+        required.sort();
+        required.dedup();
+        if required.len() != capabilities.required_host_capabilities.len()
+            || required.iter().any(|value| {
+                value.is_empty()
+                    || value.len() > 128
+                    || !value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+            })
+        {
+            return Err(RegistryError::CapabilityMismatch(
+                kind,
+                "required host capabilities must be unique safe identifiers".into(),
+            ));
+        }
+        if self.handlers.contains_key(&kind) {
+            return Err(RegistryError::DuplicateKind(kind));
+        }
+
+        self.handlers.insert(
+            kind,
+            Arc::new(TypedHandlerAdapter {
+                inner: Arc::new(handler),
+            }),
+        );
+        Ok(())
+    }
+
+    pub fn capabilities(&self) -> Vec<ResourceHandlerCapabilities> {
+        self.handlers
+            .values()
+            .map(|handler| handler.capabilities())
+            .collect()
+    }
+
+    pub fn contains(&self, kind: ResourceKind) -> bool {
+        self.handlers.contains_key(&kind)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.handlers.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.handlers.len()
+    }
+
+    pub(crate) fn resolve(&self, kind: ResourceKind) -> Option<&dyn ErasedResourceHandler> {
+        self.handlers.get(&kind).map(Arc::as_ref)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NetworkSpec, ResourceSpecType};
+
+    struct NetworkObserver;
+
+    impl TypedResourceHandler for NetworkObserver {
+        type Spec = NetworkSpec;
+
+        fn capabilities(&self) -> ResourceHandlerCapabilities {
+            ResourceHandlerCapabilities::read_only(
+                ResourceKind::Network,
+                NetworkSpec::SCHEMA_VERSION,
+            )
+        }
+
+        fn observe<'a>(
+            &'a self,
+            _desired: &'a TypedDesiredResource<Self::Spec>,
+            _context: &'a OperationContext,
+        ) -> HandlerFuture<'a, Option<ObservedResource>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn plan(
+            &self,
+            _desired: &TypedDesiredResource<Self::Spec>,
+            _before: Option<&ObservedResource>,
+        ) -> Result<ExecutionPlan, HandlerError> {
+            Err(HandlerError::new("read-only handler cannot plan mutations"))
+        }
+
+        fn apply<'a>(
+            &'a self,
+            _desired: &'a TypedDesiredResource<Self::Spec>,
+            _plan: &'a ExecutionPlan,
+            _before: Option<&'a ObservedResource>,
+            _context: &'a OperationContext,
+        ) -> HandlerFuture<'a, ()> {
+            Box::pin(async { Err(HandlerError::new("read-only handler")) })
+        }
+
+        fn rollback<'a>(
+            &'a self,
+            _desired: &'a TypedDesiredResource<Self::Spec>,
+            _before: Option<&'a ObservedResource>,
+            _context: &'a OperationContext,
+        ) -> HandlerFuture<'a, ()> {
+            Box::pin(async { Err(HandlerError::new("read-only handler")) })
+        }
+    }
+
+    #[test]
+    fn registry_discovers_typed_capabilities_and_rejects_duplicate_kinds() {
+        let mut registry = ResourceHandlerRegistry::default();
+        registry.register(NetworkObserver).unwrap();
+
+        let capabilities = registry.capabilities();
+        assert_eq!(capabilities.len(), 1);
+        assert_eq!(capabilities[0].kind, ResourceKind::Network);
+        assert!(capabilities[0].can_observe);
+        assert!(!capabilities[0].can_apply);
+        assert!(registry.contains(ResourceKind::Network));
+        assert!(matches!(
+            registry.register(NetworkObserver),
+            Err(RegistryError::DuplicateKind(ResourceKind::Network))
+        ));
+    }
+}

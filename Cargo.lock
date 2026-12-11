@@ -1835,6 +1835,7 @@ dependencies = [
 name = "rusty-runtime"
 version = "1.1.0"
 dependencies = [
+ "ipnet",
  "serde",
  "serde_json",
  "sha2",

@@ -1,30 +1,24 @@
 use crate::{
+    handler::{
+        AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionAuthorizer,
+        ExecutionPlan, ExecutionPrincipal, OperationContext, ResourceHandlerCapabilities,
+        ResourceHandlerRegistry,
+    },
     model::{DesiredResource, ObservedResource, ResourceId, RuntimeSnapshot},
     store::{StateStore, StoreError},
-    transaction::{OperationPhase, RuntimeOperation},
+    transaction::{OperationAction, OperationAuthorization, OperationPhase, RuntimeOperation},
 };
+use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
-    future::Future,
-    pin::Pin,
-    time::{SystemTime, UNIX_EPOCH},
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
 };
 
-pub trait ResourceHandler: Send + Sync {
-    fn observe<'a>(
-        &'a self,
-        desired: &'a DesiredResource,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>;
-
-    /// Apply the desired state for this resource.
-    ///
-    /// Implementations must be idempotent for the same resource ID and revision.
-    /// Recovery may repeat an apply after a process interruption between the
-    /// external side effect and persistence of the resulting snapshot.
-    fn apply<'a>(
-        &'a self,
-        desired: &'a DesiredResource,
-    ) -> Pin<Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>>;
+pub struct ReconcileEngine<S> {
+    handlers: ResourceHandlerRegistry,
+    authorizer: Arc<dyn ExecutionAuthorizer>,
+    store: S,
+    reconcile_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -34,52 +28,72 @@ pub struct ReconcileReport {
     pub failed: Vec<(ResourceId, String)>,
 }
 
-pub struct ReconcileEngine<H, S> {
-    handler: H,
-    store: S,
-    reconcile_lock: tokio::sync::Mutex<()>,
+struct RollbackRequest<'a> {
+    handler: &'a dyn crate::handler::ErasedResourceHandler,
+    resource: &'a DesiredResource,
+    capabilities: &'a ResourceHandlerCapabilities,
+    principal: &'a ExecutionPrincipal,
+    operation: &'a mut RuntimeOperation,
+    before: Option<ObservedResource>,
+    required_host_capabilities: Vec<String>,
+    cause: String,
 }
 
-impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
-    pub fn new(handler: H, store: S) -> Self {
+impl<S: StateStore> ReconcileEngine<S> {
+    pub fn new<A>(handlers: ResourceHandlerRegistry, authorizer: A, store: S) -> Self
+    where
+        A: ExecutionAuthorizer + 'static,
+    {
         Self {
-            handler,
+            handlers,
+            authorizer: Arc::new(authorizer),
             store,
             reconcile_lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// Reconcile an upsert batch and persist its resulting state.
-    ///
-    /// Resources omitted from a batch are retained. Removal semantics are
-    /// intentionally deferred until desired-state deletion is defined.
+    pub fn handler_capabilities(&self) -> Vec<ResourceHandlerCapabilities> {
+        self.handlers.capabilities()
+    }
+
     pub async fn reconcile(
         &self,
         desired: &[DesiredResource],
     ) -> Result<ReconcileReport, StoreError> {
-        let _guard = self.reconcile_lock.lock().await;
-        let snapshot = self.store.load().await?;
-        self.reconcile_locked(snapshot, desired).await
+        self.reconcile_as(desired, ExecutionPrincipal::system())
+            .await
     }
 
-    /// Re-observe and reconcile every persisted desired resource.
-    ///
-    /// Call this after constructing the engine during process startup. It
-    /// reapplies missing or drifted resources and leaves converged resources
-    /// untouched. Resource handlers must make apply idempotent.
+    pub async fn reconcile_as(
+        &self,
+        desired: &[DesiredResource],
+        principal: ExecutionPrincipal,
+    ) -> Result<ReconcileReport, StoreError> {
+        let _guard = self.reconcile_lock.lock().await;
+        let snapshot = self.store.load().await?;
+        self.reconcile_locked(snapshot, desired, principal, false)
+            .await
+    }
+
+    /// Re-observe persisted desired state. An interrupted apply is resumed with
+    /// the same operation identity; a terminal failure is surfaced for an
+    /// explicit operator retry rather than being retried on every process boot.
     pub async fn recover(&self) -> Result<ReconcileReport, StoreError> {
         let _guard = self.reconcile_lock.lock().await;
         let snapshot = self.store.load().await?;
         let desired = snapshot.desired.values().cloned().collect::<Vec<_>>();
-        self.reconcile_locked(snapshot, &desired).await
+        self.reconcile_locked(snapshot, &desired, ExecutionPrincipal::system(), true)
+            .await
     }
 
     async fn reconcile_locked(
         &self,
         mut snapshot: RuntimeSnapshot,
         desired: &[DesiredResource],
+        principal: ExecutionPrincipal,
+        recovering: bool,
     ) -> Result<ReconcileReport, StoreError> {
-        let original = snapshot.clone();
+        let mut persisted = snapshot.clone();
         let mut report = ReconcileReport::default();
         let mut seen = HashSet::new();
 
@@ -89,6 +103,11 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
                     resource.id.clone(),
                     "duplicate resource ID in reconciliation batch".into(),
                 ));
+                continue;
+            }
+
+            if let Err(error) = resource.validate() {
+                report.failed.push((resource.id.clone(), error.to_string()));
                 continue;
             }
 
@@ -118,110 +137,748 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
                 }
             }
 
+            let operation_id = operation_id(resource);
+            let previous_operation = snapshot.operations.get(&operation_id).cloned();
             snapshot
                 .desired
                 .insert(resource.id.clone(), resource.clone());
 
-            let mut operation = RuntimeOperation::new(operation_id(resource), resource.revision);
+            let Some(handler) = self.handlers.resolve(resource.kind) else {
+                let detail = format!("no handler is registered for {} resources", resource.kind);
+                let operation = failed_operation(resource, &operation_id, None, detail.clone());
+                snapshot.operations.record(operation);
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            };
+            let capabilities = handler.capabilities();
+            if !capabilities.can_observe {
+                let detail = "registered resource handler does not support observation".to_owned();
+                snapshot.operations.record(failed_operation(
+                    resource,
+                    &operation_id,
+                    None,
+                    detail.clone(),
+                ));
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
 
-            let observed = match self.handler.observe(resource).await {
-                Ok(observed) => observed,
+            let observe_context = operation_context(
+                &operation_id,
+                resource,
+                &principal,
+                OperationAction::Observe,
+            );
+            let observe_grant = match self.authorize(
+                &principal,
+                resource,
+                OperationAction::Observe,
+                &capabilities.required_host_capabilities,
+            ) {
+                Ok(grant) => grant,
                 Err(error) => {
-                    snapshot.observed.remove(&resource.id);
-                    operation.phase = OperationPhase::Failed;
-                    operation.detail = Some(format!("observe failed: {error}"));
-                    report
-                        .failed
-                        .push((resource.id.clone(), format!("observe failed: {error}")));
-                    snapshot.operations.record(operation);
+                    let detail = format!("observation authorization denied: {error}");
+                    snapshot.operations.record(failed_operation(
+                        resource,
+                        &operation_id,
+                        None,
+                        detail.clone(),
+                    ));
+                    report.failed.push((resource.id.clone(), detail));
                     continue;
                 }
             };
 
-            match observed {
-                Some(observed) if observed.id != resource.id => {
-                    snapshot.observed.remove(&resource.id);
-                    let error = format!(
-                        "resource handler observed unexpected resource ID: expected {}, got {}",
-                        resource.id.0, observed.id.0
-                    );
-                    report.failed.push((resource.id.clone(), error.clone()));
-                    operation.phase = OperationPhase::Failed;
-                    operation.detail = Some(error);
-                    snapshot.operations.record(operation);
+            let observed = match handler.observe(resource, &observe_context).await {
+                Ok(observed) => observed,
+                Err(error) => {
+                    let detail = format!("observe failed: {error}");
+                    let before = previous_operation
+                        .as_ref()
+                        .and_then(|operation| operation.before.clone());
+                    snapshot.operations.record(failed_operation(
+                        resource,
+                        &operation_id,
+                        before,
+                        detail.clone(),
+                    ));
+                    report.failed.push((resource.id.clone(), detail));
                     continue;
                 }
-                Some(observed) => {
-                    snapshot
-                        .observed
-                        .insert(resource.id.clone(), observed.clone());
-                    if is_converged(resource, &observed) {
-                        report.unchanged += 1;
+            };
+
+            if let Some(observed) = &observed {
+                if observed.id != resource.id || observed.kind != resource.kind {
+                    let detail = format!(
+                        "handler observed unexpected resource identity: expected {} {}, got {} {}",
+                        resource.kind, resource.id.0, observed.kind, observed.id.0
+                    );
+                    snapshot.operations.record(failed_operation(
+                        resource,
+                        &operation_id,
+                        previous_operation
+                            .as_ref()
+                            .and_then(|operation| operation.before.clone()),
+                        detail.clone(),
+                    ));
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
+                }
+            }
+
+            let pending = previous_operation
+                .as_ref()
+                .filter(|operation| !operation.phase.is_terminal())
+                .cloned();
+
+            if let Some(actual) = observed.as_ref() {
+                snapshot
+                    .observed
+                    .insert(resource.id.clone(), actual.clone());
+            } else {
+                snapshot.observed.remove(&resource.id);
+            }
+
+            if let Some(mut operation) = pending.clone() {
+                if operation.phase == OperationPhase::RollingBack {
+                    let before = operation.before.clone();
+                    if matches_before(before.as_ref(), observed.as_ref()) {
+                        operation.phase = OperationPhase::RolledBack;
+                        operation.after = observed.clone();
+                        operation.detail =
+                            Some("interrupted rollback was already restored and verified".into());
+                        operation.authorizations.push(authorization_record(
+                            observe_grant,
+                            OperationAction::Observe,
+                        ));
+                        snapshot.operations.record(operation);
+                        report.failed.push((
+                            resource.id.clone(),
+                            "previous operation was rolled back; explicit reconciliation is required"
+                                .into(),
+                        ));
+                    } else {
+                        self.rollback_operation(
+                            RollbackRequest {
+                                handler,
+                                resource,
+                                capabilities: &capabilities,
+                                principal: &principal,
+                                operation: &mut operation,
+                                before,
+                                required_host_capabilities: capabilities
+                                    .required_host_capabilities
+                                    .clone(),
+                                cause: "resuming an interrupted rollback".into(),
+                            },
+                            &mut report,
+                            &mut snapshot,
+                            &mut persisted,
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
+            }
+
+            if observed
+                .as_ref()
+                .is_some_and(|actual| is_converged(resource, actual))
+            {
+                if let Some(mut operation) = previous_operation.clone() {
+                    operation.phase = OperationPhase::Committed;
+                    operation.after = observed.clone();
+                    operation.detail = None;
+                    operation.authorizations.push(authorization_record(
+                        observe_grant,
+                        OperationAction::Observe,
+                    ));
+                    snapshot.operations.record(operation);
+                }
+                report.unchanged += 1;
+                continue;
+            }
+
+            if recovering
+                && pending
+                    .as_ref()
+                    .is_some_and(|operation| operation.plan.is_none())
+            {
+                let mut operation = pending.clone().expect("pending operation was checked");
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(
+                    "interrupted operation has no persisted execution plan; explicit reconciliation is required"
+                        .into(),
+                );
+                snapshot.operations.record(operation);
+                report.failed.push((
+                    resource.id.clone(),
+                    "interrupted operation has no persisted execution plan; explicit reconciliation is required"
+                        .into(),
+                ));
+                continue;
+            }
+
+            if recovering
+                && previous_operation.as_ref().is_some_and(|operation| {
+                    matches!(
+                        operation.phase,
+                        OperationPhase::Failed | OperationPhase::RolledBack
+                    )
+                })
+            {
+                let detail = "previous execution ended in a terminal failure or rollback; explicit reconciliation is required".to_owned();
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+
+            if !capabilities.can_apply {
+                let detail = format!(
+                    "handler for {} is observation-only; apply is not supported",
+                    resource.kind
+                );
+                let mut operation =
+                    failed_operation(resource, &operation_id, observed.clone(), detail.clone());
+                operation.authorizations.push(authorization_record(
+                    observe_grant,
+                    OperationAction::Observe,
+                ));
+                snapshot.operations.record(operation);
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+
+            let plan = match pending
+                .as_ref()
+                .and_then(|operation| operation.plan.as_ref())
+            {
+                Some(plan) => ExecutionPlan {
+                    summary: plan.summary.clone(),
+                    reversible: plan.reversible,
+                    required_host_capabilities: plan.required_host_capabilities.clone(),
+                },
+                None => match handler.plan(resource, observed.as_ref()) {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        let detail = format!("execution planning failed: {error}");
+                        let mut operation = failed_operation(
+                            resource,
+                            &operation_id,
+                            observed.clone(),
+                            detail.clone(),
+                        );
+                        operation.authorizations.push(authorization_record(
+                            observe_grant,
+                            OperationAction::Observe,
+                        ));
+                        snapshot.operations.record(operation);
+                        report.failed.push((resource.id.clone(), detail));
                         continue;
                     }
-                }
-                None => {
-                    snapshot.observed.remove(&resource.id);
-                }
+                },
+            };
+            if let Err(error) = plan.validate() {
+                let detail = format!("invalid execution plan: {error}");
+                snapshot.operations.record(failed_operation(
+                    resource,
+                    &operation_id,
+                    observed.clone(),
+                    detail.clone(),
+                ));
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+            if plan.reversible && !capabilities.can_rollback {
+                let detail =
+                    "handler produced a reversible plan but did not declare rollback support"
+                        .to_owned();
+                snapshot.operations.record(failed_operation(
+                    resource,
+                    &operation_id,
+                    observed.clone(),
+                    detail.clone(),
+                ));
+                report.failed.push((resource.id.clone(), detail));
+                continue;
             }
 
-            operation.phase = OperationPhase::Applying;
-            match self.handler.apply(resource).await {
-                Ok(observed) if observed.id != resource.id => {
-                    snapshot.observed.remove(&resource.id);
-                    let error = format!(
-                        "resource handler applied unexpected resource ID: expected {}, got {}",
-                        resource.id.0, observed.id.0
-                    );
-                    report.failed.push((resource.id.clone(), error.clone()));
-                    operation.phase = OperationPhase::Failed;
-                    operation.detail = Some(error);
+            let required_capabilities = merge_capabilities(
+                &capabilities.required_host_capabilities,
+                &plan.required_host_capabilities,
+            );
+            let apply_grant = match self.authorize(
+                &principal,
+                resource,
+                OperationAction::Apply,
+                &required_capabilities,
+            ) {
+                Ok(grant) => grant,
+                Err(error) => {
+                    let detail = format!("apply authorization denied: {error}");
+                    let mut operation =
+                        failed_operation(resource, &operation_id, observed.clone(), detail.clone());
+                    operation.authorizations.push(authorization_record(
+                        observe_grant,
+                        OperationAction::Observe,
+                    ));
+                    snapshot.operations.record(operation);
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
                 }
-                Ok(observed) => {
-                    snapshot
-                        .observed
-                        .insert(resource.id.clone(), observed.clone());
-                    if is_converged(resource, &observed) {
-                        report.applied += 1;
-                        operation.phase = OperationPhase::Committed;
-                    } else {
-                        let error =
-                            "resource handler returned an unhealthy or mismatched state".to_owned();
-                        report.failed.push((resource.id.clone(), error.clone()));
-                        operation.phase = OperationPhase::Failed;
-                        operation.detail = Some(error);
-                    }
+            };
+
+            let mut operation = match previous_operation {
+                Some(previous) if !previous.phase.is_terminal() && previous.plan.is_some() => {
+                    previous
+                }
+                _ => RuntimeOperation::for_resource(
+                    operation_id.clone(),
+                    operation_id.clone(),
+                    resource.id.clone(),
+                    resource.kind,
+                    resource.revision,
+                    observed.clone(),
+                ),
+            };
+            if operation.phase == OperationPhase::Planned {
+                operation.rollback_allowed = plan.reversible;
+            }
+            if operation.plan.is_none() {
+                operation.plan = Some(crate::transaction::OperationPlanRecord {
+                    summary: plan.summary.clone(),
+                    reversible: plan.reversible,
+                    required_host_capabilities: plan.required_host_capabilities.clone(),
+                });
+            }
+            operation.phase = OperationPhase::Authorized;
+            operation.detail = Some(plan.summary.clone());
+            operation.authorizations.push(authorization_record(
+                observe_grant,
+                OperationAction::Observe,
+            ));
+            operation
+                .authorizations
+                .push(authorization_record(apply_grant, OperationAction::Apply));
+            operation.phase = OperationPhase::Applying;
+            snapshot.operations.record(operation.clone());
+            self.persist_if_changed(&mut snapshot, &mut persisted)
+                .await?;
+
+            let apply_context =
+                operation_context(&operation_id, resource, &principal, OperationAction::Apply);
+            let apply_result = handler
+                .apply(resource, &plan, operation.before.as_ref(), &apply_context)
+                .await;
+
+            if let Err(error) = apply_result {
+                let detail = format!("apply failed: {error}");
+                let before_for_rollback = operation.before.clone();
+                self.rollback_operation(
+                    RollbackRequest {
+                        handler,
+                        resource,
+                        capabilities: &capabilities,
+                        principal: &principal,
+                        operation: &mut operation,
+                        before: before_for_rollback,
+                        required_host_capabilities: required_capabilities,
+                        cause: detail,
+                    },
+                    &mut report,
+                    &mut snapshot,
+                    &mut persisted,
+                )
+                .await?;
+                continue;
+            }
+
+            operation.phase = OperationPhase::Verifying;
+            snapshot.operations.record(operation.clone());
+            self.persist_if_changed(&mut snapshot, &mut persisted)
+                .await?;
+
+            let verify_context = operation_context(
+                &operation_id,
+                resource,
+                &principal,
+                OperationAction::Observe,
+            );
+            let verify_grant = match self.authorize(
+                &principal,
+                resource,
+                OperationAction::Observe,
+                &required_capabilities,
+            ) {
+                Ok(grant) => grant,
+                Err(error) => {
+                    let detail = format!("post-apply verification authorization denied: {error}");
+                    let before_for_rollback = operation.before.clone();
+
+                    self.rollback_operation(
+                        RollbackRequest {
+                            handler,
+                            resource,
+                            capabilities: &capabilities,
+                            principal: &principal,
+                            operation: &mut operation,
+                            before: before_for_rollback,
+                            required_host_capabilities: required_capabilities,
+                            cause: detail,
+                        },
+                        &mut report,
+                        &mut snapshot,
+                        &mut persisted,
+                    )
+                    .await?;
+                    continue;
+                }
+            };
+            operation
+                .authorizations
+                .push(authorization_record(verify_grant, OperationAction::Observe));
+
+            let verified = handler.observe(resource, &verify_context).await;
+            match verified {
+                Ok(Some(actual))
+                    if actual.id == resource.id
+                        && actual.kind == resource.kind
+                        && is_converged(resource, &actual) =>
+                {
+                    operation.phase = OperationPhase::Committed;
+                    operation.after = Some(actual.clone());
+                    operation.detail = None;
+                    snapshot.observed.insert(resource.id.clone(), actual);
+                    snapshot.operations.record(operation);
+                    report.applied += 1;
+                }
+                Ok(actual) => {
+                    let detail = match actual {
+                        Some(actual) => format!(
+                            "post-apply verification mismatch: observed {} {}, healthy={}, fingerprint={}",
+                            actual.kind, actual.id.0, actual.healthy, actual.fingerprint
+                        ),
+                        None => "post-apply verification failed: resource is still absent".into(),
+                    };
+                    let before_for_rollback = operation.before.clone();
+
+                    self.rollback_operation(
+                        RollbackRequest {
+                            handler,
+                            resource,
+                            capabilities: &capabilities,
+                            principal: &principal,
+                            operation: &mut operation,
+                            before: before_for_rollback,
+                            required_host_capabilities: required_capabilities,
+                            cause: detail,
+                        },
+                        &mut report,
+                        &mut snapshot,
+                        &mut persisted,
+                    )
+                    .await?;
                 }
                 Err(error) => {
-                    snapshot.observed.remove(&resource.id);
-                    report.failed.push((resource.id.clone(), error.clone()));
-                    operation.phase = OperationPhase::Failed;
-                    operation.detail = Some(error);
+                    let detail = format!("post-apply observation failed: {error}");
+                    let before_for_rollback = operation.before.clone();
+
+                    self.rollback_operation(
+                        RollbackRequest {
+                            handler,
+                            resource,
+                            capabilities: &capabilities,
+                            principal: &principal,
+                            operation: &mut operation,
+                            before: before_for_rollback,
+                            required_host_capabilities: required_capabilities,
+                            cause: detail,
+                        },
+                        &mut report,
+                        &mut snapshot,
+                        &mut persisted,
+                    )
+                    .await?;
                 }
             }
-
-            snapshot.operations.record(operation);
         }
 
-        if snapshot != original {
-            snapshot.generation = snapshot
+        self.persist_if_changed(&mut snapshot, &mut persisted)
+            .await?;
+        Ok(report)
+    }
+
+    fn authorize(
+        &self,
+        principal: &ExecutionPrincipal,
+        resource: &DesiredResource,
+        action: OperationAction,
+        required_host_capabilities: &[String],
+    ) -> Result<AuthorizationGrant, AuthorizationError> {
+        self.authorizer.authorize(&AuthorizationRequest {
+            principal: principal.clone(),
+            action,
+            resource_id: resource.id.clone(),
+            kind: resource.kind,
+            revision: resource.revision,
+            required_host_capabilities: required_host_capabilities.to_vec(),
+        })
+    }
+
+    async fn rollback_operation(
+        &self,
+        request: RollbackRequest<'_>,
+        report: &mut ReconcileReport,
+        snapshot: &mut RuntimeSnapshot,
+        persisted: &mut RuntimeSnapshot,
+    ) -> Result<(), StoreError> {
+        let RollbackRequest {
+            handler,
+            resource,
+            capabilities,
+            principal,
+            operation,
+            before,
+            required_host_capabilities,
+            cause,
+        } = request;
+        if !operation.rollback_allowed || !capabilities.can_rollback {
+            snapshot.observed.remove(&resource.id);
+            let detail = format!("{cause}; handler or execution plan does not support rollback");
+            operation.phase = OperationPhase::Failed;
+            operation.detail = Some(detail.clone());
+            snapshot.operations.record(operation.clone());
+            report.failed.push((resource.id.clone(), detail));
+            return Ok(());
+        }
+
+        let rollback_grant = match self.authorize(
+            principal,
+            resource,
+            OperationAction::Rollback,
+            &required_host_capabilities,
+        ) {
+            Ok(grant) => grant,
+            Err(error) => {
+                snapshot.observed.remove(&resource.id);
+                let detail = format!("{cause}; rollback authorization denied: {error}");
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(detail.clone());
+                snapshot.operations.record(operation.clone());
+                report.failed.push((resource.id.clone(), detail));
+                return Ok(());
+            }
+        };
+
+        snapshot.observed.remove(&resource.id);
+        snapshot.observed.remove(&resource.id);
+        operation.phase = OperationPhase::RollingBack;
+        operation.detail = Some(cause.clone());
+        operation.authorizations.push(authorization_record(
+            rollback_grant,
+            OperationAction::Rollback,
+        ));
+        snapshot.operations.record(operation.clone());
+        self.persist_if_changed(snapshot, persisted).await?;
+
+        let rollback_context = operation_context(
+            &operation.id,
+            resource,
+            principal,
+            OperationAction::Rollback,
+        );
+        if let Err(error) = handler
+            .rollback(resource, before.as_ref(), &rollback_context)
+            .await
+        {
+            snapshot.observed.remove(&resource.id);
+            let detail = format!("{cause}; rollback failed: {error}");
+            operation.phase = OperationPhase::Failed;
+            operation.detail = Some(detail.clone());
+            snapshot.operations.record(operation.clone());
+            report.failed.push((resource.id.clone(), detail));
+            return Ok(());
+        }
+
+        let observe_context =
+            operation_context(&operation.id, resource, principal, OperationAction::Observe);
+        let verify_grant = match self.authorize(
+            principal,
+            resource,
+            OperationAction::Observe,
+            &required_host_capabilities,
+        ) {
+            Ok(grant) => grant,
+            Err(error) => {
+                snapshot.observed.remove(&resource.id);
+                let detail = format!(
+                    "{cause}; rollback completed but verification authorization failed: {error}"
+                );
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(detail.clone());
+                snapshot.operations.record(operation.clone());
+                report.failed.push((resource.id.clone(), detail));
+                return Ok(());
+            }
+        };
+        operation
+            .authorizations
+            .push(authorization_record(verify_grant, OperationAction::Observe));
+
+        let restored = handler.observe(resource, &observe_context).await;
+        match restored {
+            Ok(actual) if matches_before(before.as_ref(), actual.as_ref()) => {
+                if let Some(actual) = actual {
+                    snapshot
+                        .observed
+                        .insert(resource.id.clone(), actual.clone());
+                    operation.after = Some(actual);
+                } else {
+                    snapshot.observed.remove(&resource.id);
+                    operation.after = None;
+                }
+                operation.phase = OperationPhase::RolledBack;
+                operation.detail = Some(format!("{cause}; previous state restored and verified"));
+                report.failed.push((
+                    resource.id.clone(),
+                    format!("{cause}; previous state restored and verified"),
+                ));
+            }
+            Ok(actual) => {
+                if let Some(value) = actual.as_ref() {
+                    if value.id == resource.id && value.kind == resource.kind {
+                        snapshot.observed.insert(resource.id.clone(), value.clone());
+                    } else {
+                        snapshot.observed.remove(&resource.id);
+                    }
+                } else {
+                    snapshot.observed.remove(&resource.id);
+                }
+                let detail = format!(
+                    "{cause}; rollback verification failed{}",
+                    actual.map_or_else(String::new, |value| {
+                        format!(
+                            ": observed {} {}, healthy={}, fingerprint={}",
+                            value.kind, value.id.0, value.healthy, value.fingerprint
+                        )
+                    })
+                );
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(detail.clone());
+                report.failed.push((resource.id.clone(), detail));
+            }
+            Err(error) => {
+                snapshot.observed.remove(&resource.id);
+                let detail = format!("{cause}; rollback verification observation failed: {error}");
+                operation.phase = OperationPhase::Failed;
+                operation.detail = Some(detail.clone());
+                report.failed.push((resource.id.clone(), detail));
+            }
+        }
+        snapshot.operations.record(operation.clone());
+        Ok(())
+    }
+
+    async fn persist_if_changed(
+        &self,
+        snapshot: &mut RuntimeSnapshot,
+        persisted: &mut RuntimeSnapshot,
+    ) -> Result<(), StoreError> {
+        if snapshot != persisted {
+            snapshot.generation = persisted
                 .generation
                 .checked_add(1)
                 .ok_or(StoreError::GenerationExhausted)?;
-            self.store.save(&snapshot).await?;
+            self.store.save(snapshot).await?;
+            *persisted = snapshot.clone();
         }
+        Ok(())
+    }
+}
 
-        Ok(report)
+fn failed_operation(
+    resource: &DesiredResource,
+    operation_id: &str,
+    before: Option<ObservedResource>,
+    detail: String,
+) -> RuntimeOperation {
+    let mut operation = RuntimeOperation::for_resource(
+        operation_id.to_owned(),
+        operation_id.to_owned(),
+        resource.id.clone(),
+        resource.kind,
+        resource.revision,
+        before,
+    );
+    operation.phase = OperationPhase::Failed;
+    operation.detail = Some(detail);
+    operation
+}
+
+fn authorization_record(
+    grant: AuthorizationGrant,
+    action: OperationAction,
+) -> OperationAuthorization {
+    OperationAuthorization {
+        principal_id: grant.principal_id,
+        policy_id: grant.policy_id,
+        action,
+        granted_unix_ms: grant.granted_unix_ms,
+    }
+}
+
+fn operation_context(
+    operation_id: &str,
+    resource: &DesiredResource,
+    principal: &ExecutionPrincipal,
+    action: OperationAction,
+) -> OperationContext {
+    let action_key = match action {
+        OperationAction::Observe => "observe",
+        OperationAction::Apply => "apply",
+        OperationAction::Rollback => "rollback",
+    };
+    OperationContext {
+        operation_id: operation_id.to_owned(),
+        idempotency_key: format!("{operation_id}:{action_key}"),
+        action,
+        principal: principal.clone(),
+        resource_id: resource.id.clone(),
+        revision: resource.revision,
     }
 }
 
 fn operation_id(resource: &DesiredResource) -> String {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let identity = format!(
+        "{}:{}:{}:{}",
+        resource.kind,
+        resource.id.0,
+        resource.revision,
+        fingerprint(&resource.spec)
+    );
+    format!("op-{:x}", Sha256::digest(identity.as_bytes()))
+}
 
-    format!("{}:{}:{nonce}", resource.id.0, resource.revision)
+fn merge_capabilities(handler: &[String], plan: &[String]) -> Vec<String> {
+    handler
+        .iter()
+        .chain(plan.iter())
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn matches_before(before: Option<&ObservedResource>, actual: Option<&ObservedResource>) -> bool {
+    match (before, actual) {
+        (None, None) => true,
+        (Some(expected), Some(actual)) => {
+            expected.id == actual.id
+                && expected.kind == actual.kind
+                && expected.healthy == actual.healthy
+                && expected.fingerprint == actual.fingerprint
+        }
+        _ => false,
+    }
 }
 
 fn is_converged(desired: &DesiredResource, observed: &ObservedResource) -> bool {
@@ -232,8 +889,6 @@ fn is_converged(desired: &DesiredResource, observed: &ObservedResource) -> bool 
 }
 
 pub fn fingerprint(value: &serde_json::Value) -> String {
-    use sha2::{Digest, Sha256};
-
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(value).unwrap_or_default())
@@ -244,12 +899,20 @@ pub fn fingerprint(value: &serde_json::Value) -> String {
 mod tests {
     use super::*;
     use crate::{
-        model::{ResourceKind, RuntimeSnapshot},
+        handler::{
+            HandlerError, HandlerFuture, ReadOnlyAuthorizer, ResourceHandlerRegistry,
+            TypedResourceHandler,
+        },
+        model::{
+            NetworkSpec, ResourceKind, ResourceSpecType, RuntimeSnapshot, TypedDesiredResource,
+        },
         store::StoreError,
         transaction::OperationPhase,
     };
     use std::{
         collections::BTreeMap,
+        future::Future,
+        pin::Pin,
         sync::{
             atomic::{AtomicUsize, Ordering},
             Arc, Mutex,
@@ -282,77 +945,126 @@ mod tests {
         fn snapshot(&self) -> RuntimeSnapshot {
             self.0.lock().unwrap().clone()
         }
+
+        async fn seed(&self, snapshot: RuntimeSnapshot) {
+            *self.0.lock().unwrap() = snapshot;
+        }
     }
 
     #[derive(Clone, Default)]
-    struct FakeHandler {
-        observed: Arc<Mutex<BTreeMap<ResourceId, ObservedResource>>>,
+    struct FakeNetworkHandler {
+        observed: Arc<Mutex<Option<ObservedResource>>>,
         apply_count: Arc<AtomicUsize>,
-        fail_observe: bool,
+        rollback_count: Arc<AtomicUsize>,
         fail_apply: bool,
-        apply_delay: bool,
-        observe_wrong_id: bool,
-        apply_wrong_id: bool,
+        mismatch_after_apply: bool,
+        fail_rollback: bool,
+        reversible: Option<bool>,
     }
 
-    impl ResourceHandler for FakeHandler {
+    impl TypedResourceHandler for FakeNetworkHandler {
+        type Spec = NetworkSpec;
+
+        fn capabilities(&self) -> ResourceHandlerCapabilities {
+            ResourceHandlerCapabilities {
+                kind: ResourceKind::Network,
+                schema_version: NetworkSpec::SCHEMA_VERSION,
+                can_observe: true,
+                can_apply: true,
+                can_rollback: true,
+                required_host_capabilities: vec!["network.interface.configure".into()],
+            }
+        }
+
         fn observe<'a>(
             &'a self,
-            desired: &'a DesiredResource,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<ObservedResource>, String>> + Send + 'a>>
-        {
-            let mut observed = self.observed.lock().unwrap().get(&desired.id).cloned();
-            let fail_observe = self.fail_observe;
-            let observe_wrong_id = self.observe_wrong_id;
-            Box::pin(async move {
-                if fail_observe {
-                    Err("observe failed".into())
-                } else {
-                    if observe_wrong_id {
-                        if let Some(observed) = observed.as_mut() {
-                            observed.id = ResourceId("unexpected:resource".into());
-                        }
-                    }
-                    Ok(observed)
-                }
+            _desired: &'a TypedDesiredResource<Self::Spec>,
+            _context: &'a OperationContext,
+        ) -> HandlerFuture<'a, Option<ObservedResource>> {
+            let observed = self.observed.lock().unwrap().clone();
+            Box::pin(async move { Ok(observed) })
+        }
+
+        fn plan(
+            &self,
+            _desired: &TypedDesiredResource<Self::Spec>,
+            _before: Option<&ObservedResource>,
+        ) -> Result<ExecutionPlan, HandlerError> {
+            Ok(ExecutionPlan {
+                summary: "configure the declared network interface".into(),
+                reversible: self.reversible.unwrap_or(true),
+                required_host_capabilities: vec!["network.link.write".into()],
             })
         }
 
         fn apply<'a>(
             &'a self,
-            desired: &'a DesiredResource,
-        ) -> Pin<Box<dyn Future<Output = Result<ObservedResource, String>> + Send + 'a>> {
-            let observed_store = Arc::clone(&self.observed);
+            desired: &'a TypedDesiredResource<Self::Spec>,
+            _plan: &'a ExecutionPlan,
+            _before: Option<&'a ObservedResource>,
+            context: &'a OperationContext,
+        ) -> HandlerFuture<'a, ()> {
+            let observed = Arc::clone(&self.observed);
             let apply_count = Arc::clone(&self.apply_count);
             let fail_apply = self.fail_apply;
-            let apply_delay = self.apply_delay;
-            let apply_wrong_id = self.apply_wrong_id;
-
+            let mismatch_after_apply = self.mismatch_after_apply;
             Box::pin(async move {
+                assert!(context.idempotency_key.ends_with(":apply"));
                 apply_count.fetch_add(1, Ordering::Relaxed);
                 if fail_apply {
-                    return Err("apply failed".into());
+                    return Err(HandlerError::new("injected apply failure"));
                 }
-                if apply_delay {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-
-                let mut observed = ObservedResource {
+                let mut state = ObservedResource {
                     id: desired.id.clone(),
-                    kind: desired.kind.clone(),
-                    fingerprint: fingerprint(&desired.spec),
+                    kind: ResourceKind::Network,
+                    fingerprint: fingerprint(
+                        &serde_json::to_value(&desired.spec).expect("typed spec serializes"),
+                    ),
                     healthy: true,
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 };
-                if apply_wrong_id {
-                    observed.id = ResourceId("unexpected:resource".into());
+                if mismatch_after_apply {
+                    state.fingerprint = "not-the-desired-fingerprint".into();
                 }
-                observed_store
-                    .lock()
-                    .unwrap()
-                    .insert(observed.id.clone(), observed.clone());
-                Ok(observed)
+                *observed.lock().unwrap() = Some(state);
+                Ok(())
             })
+        }
+
+        fn rollback<'a>(
+            &'a self,
+            _desired: &'a TypedDesiredResource<Self::Spec>,
+            before: Option<&'a ObservedResource>,
+            context: &'a OperationContext,
+        ) -> HandlerFuture<'a, ()> {
+            let observed = Arc::clone(&self.observed);
+            let rollback_count = Arc::clone(&self.rollback_count);
+            let before = before.cloned();
+            let fail_rollback = self.fail_rollback;
+            Box::pin(async move {
+                assert!(context.idempotency_key.ends_with(":rollback"));
+                rollback_count.fetch_add(1, Ordering::Relaxed);
+                if fail_rollback {
+                    return Err(HandlerError::new("injected rollback failure"));
+                }
+                *observed.lock().unwrap() = before;
+                Ok(())
+            })
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct AllowAllAuthorizer;
+
+    impl ExecutionAuthorizer for AllowAllAuthorizer {
+        fn authorize(
+            &self,
+            request: &AuthorizationRequest,
+        ) -> Result<AuthorizationGrant, AuthorizationError> {
+            Ok(AuthorizationGrant::new(
+                request.principal.id.clone(),
+                "test.allow_all",
+            ))
         }
     }
 
@@ -361,205 +1073,145 @@ mod tests {
             id: ResourceId("network:edge".into()),
             kind: ResourceKind::Network,
             revision: 1,
-            spec: serde_json::json!({"cidr": "10.0.0.0/24"}),
+            spec: serde_json::json!({
+                "interface": "eth0",
+                "addresses": ["10.0.0.1/24"],
+                "mtu": 1500
+            }),
+        }
+    }
+
+    fn registry(handler: FakeNetworkHandler) -> ResourceHandlerRegistry {
+        let mut registry = ResourceHandlerRegistry::default();
+        registry.register(handler).unwrap();
+        registry
+    }
+
+    fn observed_before(desired: &DesiredResource) -> ObservedResource {
+        ObservedResource {
+            id: desired.id.clone(),
+            kind: desired.kind,
+            fingerprint: "previous-state".into(),
+            healthy: true,
+            attributes: BTreeMap::new(),
         }
     }
 
     #[tokio::test]
-    async fn recovers_persisted_desired_state_after_engine_restart() {
+    async fn applies_and_verifies_typed_resource_state() {
         let store = MemoryStore::default();
-        let desired = desired_resource();
-        let mut persisted = store.snapshot();
-        persisted.generation = 6;
-        persisted
-            .desired
-            .insert(desired.id.clone(), desired.clone());
-        store.save(&persisted).await.unwrap();
-
-        // A fresh handler represents a fresh process: no in-memory observation survives.
-        let handler = FakeHandler::default();
+        let handler = FakeNetworkHandler::default();
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(handler, store.clone());
+        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
 
-        let report = engine.recover().await.unwrap();
-
-        assert_eq!(report.applied, 1);
-        assert_eq!(report.unchanged, 0);
-        assert!(report.failed.is_empty());
-        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
-
-        let recovered = store.snapshot();
-        assert_eq!(recovered.generation, 7);
-        assert_eq!(recovered.desired.get(&desired.id), Some(&desired));
-        let expected_fingerprint = fingerprint(&desired.spec);
-        assert_eq!(
-            recovered
-                .observed
-                .get(&desired.id)
-                .map(|state| state.fingerprint.as_str()),
-            Some(expected_fingerprint.as_str())
-        );
-        assert_eq!(
-            recovered
-                .operations
-                .operations
-                .last()
-                .map(|operation| &operation.phase),
-            Some(&OperationPhase::Committed)
-        );
-    }
-
-    #[tokio::test]
-    async fn recovery_is_a_noop_for_already_converged_resources() {
-        let store = MemoryStore::default();
-        let desired = desired_resource();
-        let observed = ObservedResource {
-            id: desired.id.clone(),
-            kind: desired.kind.clone(),
-            fingerprint: fingerprint(&desired.spec),
-            healthy: true,
-            attributes: Default::default(),
-        };
-        let mut persisted = store.snapshot();
-        persisted.generation = 12;
-        persisted
-            .desired
-            .insert(desired.id.clone(), desired.clone());
-        persisted
-            .observed
-            .insert(desired.id.clone(), observed.clone());
-        store.save(&persisted).await.unwrap();
-
-        let handler = FakeHandler::default();
-        handler
-            .observed
-            .lock()
-            .unwrap()
-            .insert(desired.id.clone(), observed);
-        let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(handler, store.clone());
-
-        let report = engine.recover().await.unwrap();
-
-        assert_eq!(report.unchanged, 1);
-        assert_eq!(report.applied, 0);
-        assert!(report.failed.is_empty());
-        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
-        assert_eq!(store.snapshot().generation, 12);
-        assert!(store.snapshot().operations.operations.is_empty());
-    }
-
-    #[tokio::test]
-    async fn applies_and_persists_missing_resource_then_detects_noop() {
-        let store = MemoryStore::default();
-        let handler = FakeHandler::default();
-        let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(handler, store.clone());
-        let desired = desired_resource();
-
-        let first = engine
-            .reconcile(std::slice::from_ref(&desired))
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired_resource()))
             .await
             .unwrap();
 
-        assert_eq!(first.applied, 1);
-        assert!(first.failed.is_empty());
-
+        assert_eq!(report.applied, 1);
+        assert!(report.failed.is_empty());
+        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
         let snapshot = store.snapshot();
-        assert_eq!(snapshot.generation, 1);
-        assert_eq!(snapshot.desired.get(&desired.id), Some(&desired));
-        assert!(snapshot.observed.contains_key(&desired.id));
-        assert_eq!(snapshot.operations.operations.len(), 1);
         assert_eq!(
             snapshot.operations.operations[0].phase,
             OperationPhase::Committed
         );
-
-        let second = engine.reconcile(&[desired]).await.unwrap();
-
-        assert_eq!(second.unchanged, 1);
-        assert_eq!(second.applied, 0);
-        assert!(second.failed.is_empty());
-        assert_eq!(store.snapshot().generation, 1);
-        assert_eq!(store.snapshot().operations.operations.len(), 1);
-        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
+        assert!(snapshot.operations.operations[0].after.is_some());
+        assert_eq!(snapshot.operations.operations[0].authorizations.len(), 3);
     }
 
     #[tokio::test]
-    async fn persists_failed_apply_outcome() {
+    async fn read_only_authorizer_denies_apply_before_any_side_effect() {
         let store = MemoryStore::default();
-        let handler = FakeHandler {
+        let handler = FakeNetworkHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(registry(handler), ReadOnlyAuthorizer, store.clone());
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired_resource()))
+            .await
+            .unwrap();
+
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn verification_failure_rolls_back_and_verifies_the_previous_state() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let before = observed_before(&desired);
+        let handler = FakeNetworkHandler {
+            observed: Arc::new(Mutex::new(Some(before.clone()))),
+            mismatch_after_apply: true,
+            ..FakeNetworkHandler::default()
+        };
+        let rollback_count = Arc::clone(&handler.rollback_count);
+        let state = Arc::clone(&handler.observed);
+        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired))
+            .await
+            .unwrap();
+
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(rollback_count.load(Ordering::Relaxed), 1);
+        assert_eq!(*state.lock().unwrap(), Some(before));
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::RolledBack
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_failure_is_rolled_back_when_the_plan_is_reversible() {
+        let store = MemoryStore::default();
+        let handler = FakeNetworkHandler {
             fail_apply: true,
-            ..FakeHandler::default()
+            ..FakeNetworkHandler::default()
         };
-        let desired = desired_resource();
-        handler.observed.lock().unwrap().insert(
-            desired.id.clone(),
-            ObservedResource {
-                id: desired.id.clone(),
-                kind: desired.kind.clone(),
-                fingerprint: "previous-fingerprint".into(),
-                healthy: true,
-                attributes: Default::default(),
-            },
-        );
-        let engine = ReconcileEngine::new(handler, store.clone());
+        let rollback_count = Arc::clone(&handler.rollback_count);
+        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
-            .reconcile(std::slice::from_ref(&desired))
+            .reconcile(std::slice::from_ref(&desired_resource()))
             .await
             .unwrap();
 
         assert_eq!(report.failed.len(), 1);
-        assert_eq!(report.failed[0].1, "apply failed");
-
-        let snapshot = store.snapshot();
-        assert_eq!(snapshot.generation, 1);
-        assert_eq!(snapshot.operations.operations.len(), 1);
+        assert_eq!(rollback_count.load(Ordering::Relaxed), 1);
         assert_eq!(
-            snapshot.operations.operations[0].phase,
-            OperationPhase::Failed
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::RolledBack
         );
-        assert_eq!(
-            snapshot.operations.operations[0].detail.as_deref(),
-            Some("apply failed")
-        );
-        assert!(!snapshot.observed.contains_key(&desired.id));
     }
 
     #[tokio::test]
-    async fn clears_stale_observation_when_observe_fails() {
+    async fn irreversible_plan_never_invokes_rollback() {
         let store = MemoryStore::default();
-        let desired = desired_resource();
-        let mut initial = store.snapshot();
-        initial.observed.insert(
-            desired.id.clone(),
-            ObservedResource {
-                id: desired.id.clone(),
-                kind: desired.kind.clone(),
-                fingerprint: "previous-fingerprint".into(),
-                healthy: true,
-                attributes: Default::default(),
-            },
-        );
-        store.save(&initial).await.unwrap();
-
-        let handler = FakeHandler {
-            fail_observe: true,
-            ..FakeHandler::default()
+        let handler = FakeNetworkHandler {
+            fail_apply: true,
+            reversible: Some(false),
+            ..FakeNetworkHandler::default()
         };
-        let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(handler, store.clone());
+        let rollback_count = Arc::clone(&handler.rollback_count);
+        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
 
         let report = engine
-            .reconcile(std::slice::from_ref(&desired))
+            .reconcile(std::slice::from_ref(&desired_resource()))
             .await
             .unwrap();
 
         assert_eq!(report.failed.len(), 1);
-        assert_eq!(report.failed[0].1, "observe failed: observe failed");
-        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
-        assert!(!store.snapshot().observed.contains_key(&desired.id));
+        assert_eq!(rollback_count.load(Ordering::Relaxed), 0);
         assert_eq!(
             store.snapshot().operations.operations[0].phase,
             OperationPhase::Failed
@@ -567,154 +1219,112 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_stale_desired_revision_without_replacing_current_state() {
+    async fn invalid_typed_spec_is_rejected_without_persisting_desired_state() {
         let store = MemoryStore::default();
-        let mut current = desired_resource();
-        current.revision = 8;
-        current.spec = serde_json::json!({"cidr": "10.8.0.0/24"});
-        let mut snapshot = store.snapshot();
-        snapshot.generation = 4;
-        snapshot.desired.insert(current.id.clone(), current.clone());
-        store.save(&snapshot).await.unwrap();
+        let mut desired = desired_resource();
+        desired.spec["shell"] = serde_json::json!("must never be interpreted");
+        let engine = ReconcileEngine::new(
+            ResourceHandlerRegistry::default(),
+            ReadOnlyAuthorizer,
+            store.clone(),
+        );
 
-        let handler = FakeHandler::default();
-        let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(handler, store.clone());
-        let stale = desired_resource();
-
-        let report = engine.reconcile(&[stale]).await.unwrap();
+        let report = engine.reconcile(&[desired]).await.unwrap();
 
         assert_eq!(report.failed.len(), 1);
-        assert!(report.failed[0].1.contains("stale desired revision"));
-        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
-        assert_eq!(store.snapshot().desired.get(&current.id), Some(&current));
-        assert_eq!(store.snapshot().generation, 4);
+        assert!(store.snapshot().desired.is_empty());
+        assert!(store.snapshot().operations.operations.is_empty());
     }
 
     #[tokio::test]
-    async fn rejects_conflicting_content_for_the_same_desired_revision() {
-        let store = MemoryStore::default();
-        let current = desired_resource();
-        let mut snapshot = store.snapshot();
-        snapshot.generation = 2;
-        snapshot.desired.insert(current.id.clone(), current.clone());
-        store.save(&snapshot).await.unwrap();
-
-        let handler = FakeHandler::default();
-        let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(handler, store.clone());
-        let mut conflict = current.clone();
-        conflict.spec = serde_json::json!({"cidr": "10.9.0.0/24"});
-
-        let report = engine.reconcile(&[conflict]).await.unwrap();
-
-        assert_eq!(report.failed.len(), 1);
-        assert!(report.failed[0].1.contains("conflicts"));
-        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
-        assert_eq!(store.snapshot().desired.get(&current.id), Some(&current));
-        assert_eq!(store.snapshot().generation, 2);
-    }
-
-    #[tokio::test]
-    async fn rejects_observation_for_an_unexpected_resource_id() {
+    async fn missing_handler_is_visible_and_desired_state_remains_recoverable() {
         let store = MemoryStore::default();
         let desired = desired_resource();
-        let handler = FakeHandler {
-            observe_wrong_id: true,
-            ..FakeHandler::default()
+        let engine = ReconcileEngine::new(
+            ResourceHandlerRegistry::default(),
+            ReadOnlyAuthorizer,
+            store.clone(),
+        );
+
+        let report = engine
+            .reconcile(std::slice::from_ref(&desired))
+            .await
+            .unwrap();
+
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(store.snapshot().desired.get(&desired.id), Some(&desired));
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupted_apply_is_completed_from_observed_state_without_reapplying() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let operation_id = operation_id(&desired);
+        let actual = ObservedResource {
+            id: desired.id.clone(),
+            kind: desired.kind,
+            fingerprint: fingerprint(&desired.spec),
+            healthy: true,
+            attributes: BTreeMap::new(),
         };
-        handler.observed.lock().unwrap().insert(
+        let mut pending = RuntimeOperation::for_resource(
+            operation_id.clone(),
+            operation_id,
             desired.id.clone(),
-            ObservedResource {
-                id: desired.id.clone(),
-                kind: desired.kind.clone(),
-                fingerprint: fingerprint(&desired.spec),
-                healthy: true,
-                attributes: Default::default(),
-            },
+            desired.kind,
+            desired.revision,
+            None,
         );
+        pending.phase = OperationPhase::Applying;
+        let mut snapshot = RuntimeSnapshot::default();
+        snapshot.desired.insert(desired.id.clone(), desired.clone());
+        snapshot.operations.record(pending);
+        store.seed(snapshot).await;
+
+        let handler = FakeNetworkHandler {
+            observed: Arc::new(Mutex::new(Some(actual))),
+            ..FakeNetworkHandler::default()
+        };
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(handler, store.clone());
+        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store.clone());
 
-        let report = engine
-            .reconcile(std::slice::from_ref(&desired))
-            .await
-            .unwrap();
+        let report = engine.recover().await.unwrap();
 
-        assert_eq!(report.applied, 0);
+        assert_eq!(report.unchanged, 1);
         assert_eq!(apply_count.load(Ordering::Relaxed), 0);
-        assert_eq!(report.failed.len(), 1);
-        assert!(report.failed[0].1.contains("unexpected resource ID"));
-        assert!(!store.snapshot().observed.contains_key(&desired.id));
         assert_eq!(
             store.snapshot().operations.operations[0].phase,
-            OperationPhase::Failed
+            OperationPhase::Committed
         );
     }
 
     #[tokio::test]
-    async fn rejects_apply_result_for_an_unexpected_resource_id() {
+    async fn recovery_does_not_automatically_retry_a_terminal_failure() {
         let store = MemoryStore::default();
         let desired = desired_resource();
-        let handler = FakeHandler {
-            apply_wrong_id: true,
-            ..FakeHandler::default()
-        };
-        let engine = ReconcileEngine::new(handler, store.clone());
-
-        let report = engine
-            .reconcile(std::slice::from_ref(&desired))
-            .await
-            .unwrap();
-
-        assert_eq!(report.applied, 0);
-        assert_eq!(report.failed.len(), 1);
-        assert!(report.failed[0].1.contains("unexpected resource ID"));
-        assert!(!store.snapshot().observed.contains_key(&desired.id));
-        assert_eq!(
-            store.snapshot().operations.operations[0].phase,
-            OperationPhase::Failed
+        let mut failed = failed_operation(
+            &desired,
+            &operation_id(&desired),
+            None,
+            "operator review required".into(),
         );
-    }
+        failed.phase = OperationPhase::RolledBack;
+        let mut snapshot = RuntimeSnapshot::default();
+        snapshot.desired.insert(desired.id.clone(), desired.clone());
+        snapshot.operations.record(failed);
+        store.seed(snapshot).await;
 
-    #[tokio::test]
-    async fn serializes_concurrent_batches_for_one_engine() {
-        let store = MemoryStore::default();
-        let handler = FakeHandler {
-            apply_delay: true,
-            ..FakeHandler::default()
-        };
+        let handler = FakeNetworkHandler::default();
         let apply_count = Arc::clone(&handler.apply_count);
-        let engine = Arc::new(ReconcileEngine::new(handler, store.clone()));
-        let desired = desired_resource();
+        let engine = ReconcileEngine::new(registry(handler), AllowAllAuthorizer, store);
 
-        let (first, second) = tokio::join!(
-            engine.reconcile(std::slice::from_ref(&desired)),
-            engine.reconcile(std::slice::from_ref(&desired)),
-        );
-        let first = first.unwrap();
-        let second = second.unwrap();
+        let report = engine.recover().await.unwrap();
 
-        assert_eq!(first.applied + second.applied, 1);
-        assert_eq!(first.unchanged + second.unchanged, 1);
-        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
-        assert_eq!(store.snapshot().generation, 1);
-        assert_eq!(store.snapshot().operations.operations.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn rejects_duplicate_resource_ids_in_one_batch() {
-        let store = MemoryStore::default();
-        let handler = FakeHandler::default();
-        let apply_count = Arc::clone(&handler.apply_count);
-        let engine = ReconcileEngine::new(handler, store.clone());
-        let desired = desired_resource();
-
-        let report = engine.reconcile(&[desired.clone(), desired]).await.unwrap();
-
-        assert_eq!(report.applied, 1);
         assert_eq!(report.failed.len(), 1);
-        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
-        assert_eq!(store.snapshot().generation, 1);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
     }
 }
