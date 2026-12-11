@@ -462,7 +462,7 @@ impl HostInspector for LinuxHost {
                         .collect::<Vec<_>>(),
                     Err(error) => return unknown(format!("could not inspect target process namespaces: {error}")),
                 };
-                if actual_namespaces != *namespaces {
+                if actual_namespaces.as_slice() != namespaces.as_slice() {
                     return mismatch("target process namespace identities changed".into());
                 }
                 TargetValidation::verified(
@@ -653,6 +653,106 @@ mod tests {
         let result = host.revalidate_target(&target, &context);
         assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
         assert!(result.detail.contains("identity changed"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidates_process_start_time_and_namespace_set() {
+        use std::os::unix::fs::symlink;
+
+        let (root, host) = execution_fixture("process");
+        let proc_root = root.join("proc");
+        let process_ns = proc_root.join("123/ns");
+        std::fs::create_dir_all(&process_ns).unwrap();
+        for (kind, inode) in [("mnt", 20), ("net", 21), ("pid", 22), ("user", 23)] {
+            symlink(
+                format!("{kind}:[{inode}]"),
+                process_ns.join(kind),
+            )
+            .unwrap();
+        }
+        let mut fields = vec!["S"; 20];
+        fields[19] = "42";
+        std::fs::write(
+            proc_root.join("123/stat"),
+            format!("123 (worker (pool)) {}", fields.join(" ")),
+        )
+        .unwrap();
+
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Process,
+            rusty_runtime::model::ResourceId("process:worker".into()),
+            "pid:123",
+            TargetScope::Process {
+                pid: 123,
+                start_time_ticks: 42,
+                namespaces: vec![
+                    NamespaceIdentity { kind: "mnt".into(), inode: 20 },
+                    NamespaceIdentity { kind: "net".into(), inode: 21 },
+                    NamespaceIdentity { kind: "pid".into(), inode: 22 },
+                    NamespaceIdentity { kind: "user".into(), inode: 23 },
+                ],
+            },
+        );
+
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+
+        fields[19] = "43";
+        std::fs::write(
+            proc_root.join("123/stat"),
+            format!("123 (worker (pool)) {}", fields.join(" ")),
+        )
+        .unwrap();
+        let result = host.revalidate_target(&target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
+        assert!(result.detail.contains("PID was reused"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidates_cgroup_filesystem_identity() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (root, host) = execution_fixture("cgroup");
+        let cgroup = root.join("sys/fs/cgroup/system.slice/worker.scope");
+        std::fs::create_dir_all(&cgroup).unwrap();
+        let metadata = std::fs::metadata(&cgroup).unwrap();
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Process,
+            rusty_runtime::model::ResourceId("process:worker".into()),
+            "cgroup:/system.slice/worker.scope",
+            TargetScope::Cgroup {
+                path: "/system.slice/worker.scope".into(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+        );
+
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+
+        let stale_target = TargetIdentity::new(
+            target.resource_kind,
+            target.resource_id.clone(),
+            target.locator.clone(),
+            TargetScope::Cgroup {
+                path: "/system.slice/worker.scope".into(),
+                device: metadata.dev(),
+                inode: metadata.ino() + 1,
+            },
+        );
+        let result = host.revalidate_target(&stale_target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
+        assert!(result.detail.contains("cgroup identity changed"));
 
         std::fs::remove_dir_all(root).unwrap();
     }
