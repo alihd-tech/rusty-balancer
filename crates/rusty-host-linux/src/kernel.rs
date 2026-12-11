@@ -373,7 +373,7 @@ mod tests {
             "1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n",
         )
         .unwrap();
-        std::os::unix::fs::symlink("net:[4026531993]", proc_root.join("self/ns/net")).unwrap();
+        fs::write(proc_root.join("self/ns/net"), "").unwrap();
         fs::write(
             proc_root.join("self/status"),
             "Name:\ttest\nCapEff:\t0000000000001000\n",
