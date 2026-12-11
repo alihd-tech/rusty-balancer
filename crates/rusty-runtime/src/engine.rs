@@ -630,12 +630,14 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 observe_grant,
                 OperationAction::Observe,
-                AuthorizationScope::new(observe_target.as_ref(), observe_host_context.as_ref()),
+                observe_target.as_ref(),
+                observe_host_context.as_ref(),
             ));
             operation.authorizations.push(authorization_record(
                 apply_grant,
                 OperationAction::Apply,
-                AuthorizationScope::new(Some(&plan.target), Some(&operation_host_context)),
+                Some(&plan.target),
+                Some(&operation_host_context),
             ));
             operation.phase = OperationPhase::Applying;
             snapshot.operations.record(operation.clone());
@@ -757,7 +759,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             operation.authorizations.push(authorization_record(
                 verify_grant,
                 OperationAction::Observe,
-                AuthorizationScope::new(Some(&plan.target), Some(&operation_host_context)),
+                Some(&plan.target),
+                Some(&operation_host_context),
             ));
             if let Err(detail) = self.revalidate_target(&plan.target, &operation_host_context) {
                 let cause =
@@ -983,7 +986,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         operation.authorizations.push(authorization_record(
             rollback_grant,
             OperationAction::Rollback,
-            AuthorizationScope::new(Some(&target), Some(&operation_host_context)),
+            Some(&target),
+            Some(&operation_host_context),
         ));
         snapshot.operations.record(operation.clone());
         self.persist_if_changed(snapshot, persisted).await?;
@@ -1061,7 +1065,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         operation.authorizations.push(authorization_record(
             verify_grant,
             OperationAction::Observe,
-            AuthorizationScope::new(Some(&target), Some(&operation_host_context)),
+            Some(&target),
+            Some(&operation_host_context),
         ));
         if let Err(detail) = self.revalidate_target(&target, &operation_host_context) {
             let detail = format!(
