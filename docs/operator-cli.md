@@ -2,7 +2,7 @@
 
 The `rusty-balancer` executable has two independent roles:
 
-- **Runtime:** `serve` starts the data plane. `validate` validates the local startup configuration.
+- **Runtime:** `serve` bootstraps the host runtime and starts the data plane. `validate` validates the local startup configuration and runtime-state path.
 - **Operator client:** status, diagnostics, route and upstream inspection, configuration lifecycle, certificate reload, cache invalidation, and metrics commands call the optional local management API.
 
 The operator client is part of Rusty Balancer itself. It has no dependency on Server OS, a Server OS agent, a hosted control plane, or a separate account.
@@ -46,7 +46,8 @@ The operator CLI is a client of the existing versioned `/v1` management API. It 
 
 | CLI command | HTTP method | Management API path |
 | --- | --- | --- |
-| `status` | GET | `/v1/status` |
+| `status` | GET | `/v1/status` (includes host-runtime phase) |
+| `doctor` | GET | `/health/live`, `/health/ready`, `/health/host-runtime`, `/v1/status` |
 | `doctor` | GET | `/health/live`, `/health/ready`, `/v1/status` |
 | `routes list` | GET | `/v1/routes` |
 | `upstreams list` | GET | `/v1/upstreams` |
@@ -108,7 +109,7 @@ rusty-balancer upstreams health
 rusty-balancer metrics
 ```
 
-`doctor` checks API liveness and runtime readiness. It returns a nonzero exit status if the API is unavailable or the runtime is live but not ready. Upstream health output distinguishes eligible, verified, observed, and unverified endpoints; readiness is not inferred from a single successful TCP connection.
+`doctor` checks API liveness, data-plane readiness, and host-runtime readiness separately. It returns a nonzero exit status if any of these checks fail. `status` displays the host-runtime phase and recovery summary alongside data-plane readiness. Upstream health output distinguishes eligible, verified, observed, and unverified endpoints; readiness is not inferred from a single successful TCP connection.
 
 Use `--json` on structured commands for machine-readable output:
 

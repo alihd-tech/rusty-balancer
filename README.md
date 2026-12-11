@@ -85,12 +85,17 @@ flowchart TB
     OBS["balancer-observability<br/>metrics"]
     L4["balancer-transport<br/>TCP and UDP"]
     H3["balancer-http3<br/>QUIC ingress"]
+    RUNTIME["rusty-runtime<br/>desired state and lifecycle"]
+    HOST["rusty-host-linux<br/>read-only host inspection"]
 
     CLI --> CFG
     CLI --> HTTP
     CLI --> TLS
     CLI --> L4
     CLI --> H3
+    CLI --> RUNTIME
+    CLI --> HOST
+    HOST --> RUNTIME
     HTTP --> CFG
     HTTP --> LB
     HTTP --> PROXY
@@ -115,6 +120,8 @@ flowchart TB
 | `balancer-observability` | Request and process metrics |
 | `balancer-transport` | TCP forwarding, TLS SNI passthrough, PROXY protocol v1 output, and UDP sessions |
 | `balancer-http3` | QUIC/HTTP/3 ingress adapter that dispatches through the shared HTTPS router |
+| `rusty-runtime` | Host-independent desired state, versioned persistence, reconciliation, recovery, and lifecycle reporting |
+| `rusty-host-linux` | Linux host identity, capability, and inventory inspection without host mutation |
 
 ## Quick start
 
@@ -143,7 +150,7 @@ Start the service:
 cargo run --locked -p rusty-balancer -- serve
 ```
 
-The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams.
+The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams. Startup also inspects Linux host identity and recovers the versioned runtime state at `state/runtime.json` before binding listeners.
 
 In separate terminals, start the example upstreams:
 
@@ -366,7 +373,7 @@ curl -H "Authorization: Bearer $TOKEN" \
   http://127.0.0.1:9090/v1/status
 ```
 
-The API exposes health, readiness, Prometheus metrics, route and upstream inventory, revision-checked configuration apply/reload/rollback, cache purge, and manual certificate reload. Configuration changes are process-local and are not written back to disk. Listener, TLS identity, transport, HTTP/3, admin, and global admission-limit changes require a restart.
+The API exposes data-plane health and readiness, separate host-runtime health and status, Prometheus metrics, route and upstream inventory, revision-checked configuration apply/reload/rollback, cache purge, and manual certificate reload. Configuration changes are process-local and are not written back to disk. Listener, TLS identity, transport, HTTP/3, admin, and global admission-limit changes require a restart.
 
 See [Management API](docs/management.md).
 
