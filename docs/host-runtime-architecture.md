@@ -27,7 +27,7 @@ The HostInspector trait and HostIdentity model are defined by rusty-runtime. Lin
 The current ReconcileEngine uses the existing StateStore:
 
 1. Load the last persisted snapshot.
-2. Upsert each resource in the submitted batch into desired state.
+2. Validate each resource revision, then upsert it into desired state. Revisions must increase monotonically per resource ID; an older revision or changed content under an existing revision is rejected.
 3. Observe the resource through its handler.
 4. Skip application when the observed state is healthy and matches the desired fingerprint.
 5. Apply missing or drifted resources and record the outcome.

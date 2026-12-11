@@ -67,6 +67,32 @@ impl<H: ResourceHandler, S: StateStore> ReconcileEngine<H, S> {
                 continue;
             }
 
+            if let Some(current) = snapshot.desired.get(&resource.id) {
+                if resource.revision < current.revision {
+                    report.failed.push((
+                        resource.id.clone(),
+                        format!(
+                            "stale desired revision: incoming {}, current {}",
+                            resource.revision, current.revision
+                        ),
+                    ));
+                    continue;
+                }
+
+                if resource.revision == current.revision
+                    && (resource.kind != current.kind || resource.spec != current.spec)
+                {
+                    report.failed.push((
+                        resource.id.clone(),
+                        format!(
+                            "desired revision {} conflicts with the already stored resource",
+                            resource.revision
+                        ),
+                    ));
+                    continue;
+                }
+            }
+
             snapshot
                 .desired
                 .insert(resource.id.clone(), resource.clone());
@@ -429,6 +455,55 @@ mod tests {
             store.snapshot().operations.operations[0].phase,
             OperationPhase::Failed
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_stale_desired_revision_without_replacing_current_state() {
+        let store = MemoryStore::default();
+        let mut current = desired_resource();
+        current.revision = 8;
+        current.spec = serde_json::json!({"cidr": "10.8.0.0/24"});
+        let mut snapshot = store.snapshot();
+        snapshot.generation = 4;
+        snapshot.desired.insert(current.id.clone(), current.clone());
+        store.save(&snapshot).await.unwrap();
+
+        let handler = FakeHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(handler, store.clone());
+        let stale = desired_resource();
+
+        let report = engine.reconcile(&[stale]).await.unwrap();
+
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("stale desired revision"));
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(store.snapshot().desired.get(&current.id), Some(&current));
+        assert_eq!(store.snapshot().generation, 4);
+    }
+
+    #[tokio::test]
+    async fn rejects_conflicting_content_for_the_same_desired_revision() {
+        let store = MemoryStore::default();
+        let current = desired_resource();
+        let mut snapshot = store.snapshot();
+        snapshot.generation = 2;
+        snapshot.desired.insert(current.id.clone(), current.clone());
+        store.save(&snapshot).await.unwrap();
+
+        let handler = FakeHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = ReconcileEngine::new(handler, store.clone());
+        let mut conflict = current.clone();
+        conflict.spec = serde_json::json!({"cidr": "10.9.0.0/24"});
+
+        let report = engine.reconcile(&[conflict]).await.unwrap();
+
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("conflicts"));
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(store.snapshot().desired.get(&current.id), Some(&current));
+        assert_eq!(store.snapshot().generation, 2);
     }
 
     #[tokio::test]
