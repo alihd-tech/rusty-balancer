@@ -209,6 +209,13 @@ impl<A: ExecutionAuthorizer> ExecutionAuthorizer for CapabilityGatedAuthorizer<A
                     "mutating authorization requires a complete, valid host execution context",
                 ));
             }
+            if host_context.platform != snapshot.platform
+                || host_context.kernel_release != snapshot.kernel_release
+            {
+                return Err(AuthorizationError::new(
+                    "host capability evidence and execution context identify different hosts",
+                ));
+            }
             if target.resource_kind != request.kind || target.resource_id != request.resource_id {
                 return Err(AuthorizationError::new(
                     "target identity does not match the authorized resource",
@@ -680,6 +687,21 @@ mod tests {
         request.target = None;
         let error = authorizer.authorize(&request).unwrap_err();
         assert!(error.message.contains("target-scoped"));
+    }
+
+    #[test]
+    fn capability_gate_rejects_host_context_from_a_different_host() {
+        let identity = crate::host::HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test".into(),
+        };
+        let gate = HostCapabilityGate::new(crate::host::HostCapabilitySnapshot::unknown(&identity));
+        let authorizer = CapabilityGatedAuthorizer::new(AllowAll, gate);
+        let mut request = authorization_request();
+        request.host_context.as_mut().unwrap().kernel_release = "different-kernel".into();
+
+        let error = authorizer.authorize(&request).unwrap_err();
+        assert!(error.message.contains("different hosts"));
     }
 
     #[test]
