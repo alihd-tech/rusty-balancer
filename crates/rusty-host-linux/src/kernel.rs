@@ -2,7 +2,12 @@ use rusty_runtime::{
     CapabilityState, HostCapabilityEvidence, HostCapabilitySnapshot, HostIdentity, HostInspector,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HostCapabilities {
@@ -47,89 +52,157 @@ impl LinuxHost {
     pub fn capability_snapshot(&self, identity: &HostIdentity) -> HostCapabilitySnapshot {
         let mut capabilities = BTreeMap::new();
         let mut add = |id: &str, state: CapabilityState, source: &str, detail: Option<String>| {
-            capabilities.insert(id.to_owned(), HostCapabilityEvidence {
-                state,
-                source: source.to_owned(),
-                detail,
-            });
+            capabilities.insert(
+                id.to_owned(),
+                HostCapabilityEvidence {
+                    state,
+                    source: source.to_owned(),
+                    detail,
+                },
+            );
         };
 
         let mountinfo = std::fs::read_to_string(self.proc_root.join("self/mountinfo"));
         match &mountinfo {
             Ok(content) => {
-                add("host.linux.procfs.mountinfo.read", CapabilityState::Available,
-                    "/proc/self/mountinfo", Some("mount metadata was readable".into()));
+                add(
+                    "host.linux.procfs.mountinfo.read",
+                    CapabilityState::Available,
+                    "/proc/self/mountinfo",
+                    Some("mount metadata was readable".into()),
+                );
                 let cgroup_v2 = content.lines().any(|line| {
                     line.split_once(" - ")
                         .and_then(|(_, right)| right.split_whitespace().next())
                         == Some("cgroup2")
                 });
-                add("host.linux.cgroups.v2", if cgroup_v2 {
-                    CapabilityState::Available
-                } else {
-                    CapabilityState::Unavailable
-                }, "/proc/self/mountinfo", Some(if cgroup_v2 {
-                    "a cgroup v2 filesystem is mounted".into()
-                } else {
-                    "no cgroup v2 filesystem is mounted".into()
-                }));
+                add(
+                    "host.linux.cgroups.v2",
+                    if cgroup_v2 {
+                        CapabilityState::Available
+                    } else {
+                        CapabilityState::Unavailable
+                    },
+                    "/proc/self/mountinfo",
+                    Some(if cgroup_v2 {
+                        "a cgroup v2 filesystem is mounted".into()
+                    } else {
+                        "no cgroup v2 filesystem is mounted".into()
+                    }),
+                );
             }
             Err(error) => {
-                add("host.linux.procfs.mountinfo.read", CapabilityState::Unknown,
-                    "/proc/self/mountinfo", Some(error.to_string()));
-                add("host.linux.cgroups.v2", CapabilityState::Unknown,
-                    "/proc/self/mountinfo", Some("cgroup mount state could not be inspected".into()));
+                add(
+                    "host.linux.procfs.mountinfo.read",
+                    CapabilityState::Unknown,
+                    "/proc/self/mountinfo",
+                    Some(error.to_string()),
+                );
+                add(
+                    "host.linux.cgroups.v2",
+                    CapabilityState::Unknown,
+                    "/proc/self/mountinfo",
+                    Some("cgroup mount state could not be inspected".into()),
+                );
             }
         }
 
         let net_namespace = self.proc_root.join("self/ns/net");
         match std::fs::read_link(&net_namespace) {
-            Ok(target) => add("host.linux.namespace.net.current", CapabilityState::Available,
-                "/proc/self/ns/net", Some(format!("current network namespace: {}", target.display()))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound =>
-                add("host.linux.namespace.net.current", CapabilityState::Unavailable,
-                    "/proc/self/ns/net", Some("network namespace handle is absent".into())),
-            Err(error) => add("host.linux.namespace.net.current", CapabilityState::Unknown,
-                "/proc/self/ns/net", Some(error.to_string())),
+            Ok(target) => add(
+                "host.linux.namespace.net.current",
+                CapabilityState::Available,
+                "/proc/self/ns/net",
+                Some(format!("current network namespace: {}", target.display())),
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => add(
+                "host.linux.namespace.net.current",
+                CapabilityState::Unavailable,
+                "/proc/self/ns/net",
+                Some("network namespace handle is absent".into()),
+            ),
+            Err(error) => add(
+                "host.linux.namespace.net.current",
+                CapabilityState::Unknown,
+                "/proc/self/ns/net",
+                Some(error.to_string()),
+            ),
         }
 
         match std::fs::read_dir(self.sys_root.join("class/net")) {
             Ok(entries) => {
                 let count = entries.filter_map(Result::ok).count();
-                add("host.linux.network.interfaces.read", CapabilityState::Available,
-                    "/sys/class/net", Some(format!("enumerated {count} network interfaces")));
+                add(
+                    "host.linux.network.interfaces.read",
+                    CapabilityState::Available,
+                    "/sys/class/net",
+                    Some(format!("enumerated {count} network interfaces")),
+                );
             }
-            Err(error) => add("host.linux.network.interfaces.read", CapabilityState::Unknown,
-                "/sys/class/net", Some(error.to_string())),
+            Err(error) => add(
+                "host.linux.network.interfaces.read",
+                CapabilityState::Unknown,
+                "/sys/class/net",
+                Some(error.to_string()),
+            ),
         }
 
         if self.sys_root.join("module/nf_tables").exists() {
-            add("host.linux.nftables.kernel", CapabilityState::Available,
-                "/sys/module/nf_tables", Some("nf_tables kernel module is present".into()));
+            add(
+                "host.linux.nftables.kernel",
+                CapabilityState::Available,
+                "/sys/module/nf_tables",
+                Some("nf_tables kernel module is present".into()),
+            );
         } else {
-            add("host.linux.nftables.kernel", CapabilityState::Unknown,
-                "/sys/module/nf_tables", Some(
-                    "nf_tables may be built in or not loaded; absence from sysfs is inconclusive".into()
-                ));
+            add(
+                "host.linux.nftables.kernel",
+                CapabilityState::Unknown,
+                "/sys/module/nf_tables",
+                Some(
+                    "nf_tables may be built in or not loaded; absence from sysfs is inconclusive"
+                        .into(),
+                ),
+            );
         }
 
         match std::fs::read_to_string(self.proc_root.join("self/status")) {
             Ok(status) => {
-                let effective = status.lines()
+                let effective = status
+                    .lines()
                     .find_map(|line| line.strip_prefix("CapEff:"))
                     .and_then(|value| u64::from_str_radix(value.trim(), 16).ok());
                 for (id, bit, label) in [
-                    ("host.linux.capability.net_admin.effective", 12_u32, "CAP_NET_ADMIN"),
-                    ("host.linux.capability.sys_admin.effective", 21_u32, "CAP_SYS_ADMIN"),
+                    (
+                        "host.linux.capability.net_admin.effective",
+                        12_u32,
+                        "CAP_NET_ADMIN",
+                    ),
+                    (
+                        "host.linux.capability.sys_admin.effective",
+                        21_u32,
+                        "CAP_SYS_ADMIN",
+                    ),
                 ] {
                     match effective {
-                        Some(mask) if mask & (1_u64 << bit) != 0 =>
-                            add(id, CapabilityState::Available, "/proc/self/status",
-                                Some(format!("{label} is effective in the current process"))),
-                        Some(_) => add(id, CapabilityState::Unavailable, "/proc/self/status",
-                            Some(format!("{label} is not effective in the current process"))),
-                        None => add(id, CapabilityState::Unknown, "/proc/self/status",
-                            Some("CapEff could not be parsed".into())),
+                        Some(mask) if mask & (1_u64 << bit) != 0 => add(
+                            id,
+                            CapabilityState::Available,
+                            "/proc/self/status",
+                            Some(format!("{label} is effective in the current process")),
+                        ),
+                        Some(_) => add(
+                            id,
+                            CapabilityState::Unavailable,
+                            "/proc/self/status",
+                            Some(format!("{label} is not effective in the current process")),
+                        ),
+                        None => add(
+                            id,
+                            CapabilityState::Unknown,
+                            "/proc/self/status",
+                            Some("CapEff could not be parsed".into()),
+                        ),
                     }
                 }
             }
@@ -138,7 +211,12 @@ impl LinuxHost {
                     "host.linux.capability.net_admin.effective",
                     "host.linux.capability.sys_admin.effective",
                 ] {
-                    add(id, CapabilityState::Unknown, "/proc/self/status", Some(error.to_string()));
+                    add(
+                        id,
+                        CapabilityState::Unknown,
+                        "/proc/self/status",
+                        Some(error.to_string()),
+                    );
                 }
             }
         }
@@ -197,28 +275,54 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "rusty-host-capability-evidence-{}-{}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let proc_root = root.join("proc");
         let sys_root = root.join("sys");
         std::fs::create_dir_all(proc_root.join("self/ns")).unwrap();
         std::fs::create_dir_all(sys_root.join("class/net/lo")).unwrap();
         std::fs::create_dir_all(sys_root.join("module/nf_tables")).unwrap();
-        std::fs::write(proc_root.join("self/mountinfo"),
-            "1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n").unwrap();
-        std::fs::write(proc_root.join("self/status"),
-            "Name:\ttest\nCapEff:\t0000000000001000\n").unwrap();
+        std::fs::write(
+            proc_root.join("self/mountinfo"),
+            "1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proc_root.join("self/status"),
+            "Name:\ttest\nCapEff:\t0000000000001000\n",
+        )
+        .unwrap();
         std::os::unix::fs::symlink("net:[4026531993]", proc_root.join("self/ns/net")).unwrap();
 
         let host = LinuxHost::new(&proc_root, &sys_root);
-        let identity = HostIdentity { platform: "linux".into(), kernel_release: "test".into() };
+        let identity = HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test".into(),
+        };
         let snapshot = host.capability_snapshot(&identity);
 
-        assert_eq!(snapshot.capabilities["host.linux.cgroups.v2"].state, CapabilityState::Available);
-        assert_eq!(snapshot.capabilities["host.linux.capability.net_admin.effective"].state, CapabilityState::Available);
-        assert_eq!(snapshot.capabilities["host.linux.capability.sys_admin.effective"].state, CapabilityState::Unavailable);
-        assert_eq!(snapshot.capabilities["host.linux.nftables.kernel"].state, CapabilityState::Available);
-        assert!(snapshot.capabilities.contains_key("host.linux.network.interfaces.read"));
+        assert_eq!(
+            snapshot.capabilities["host.linux.cgroups.v2"].state,
+            CapabilityState::Available
+        );
+        assert_eq!(
+            snapshot.capabilities["host.linux.capability.net_admin.effective"].state,
+            CapabilityState::Available
+        );
+        assert_eq!(
+            snapshot.capabilities["host.linux.capability.sys_admin.effective"].state,
+            CapabilityState::Unavailable
+        );
+        assert_eq!(
+            snapshot.capabilities["host.linux.nftables.kernel"].state,
+            CapabilityState::Available
+        );
+        assert!(snapshot
+            .capabilities
+            .contains_key("host.linux.network.interfaces.read"));
         assert!(snapshot.observed_at_unix_ms > 0);
 
         std::fs::remove_dir_all(root).unwrap();
