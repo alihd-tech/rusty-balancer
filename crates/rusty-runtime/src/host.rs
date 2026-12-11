@@ -409,14 +409,6 @@ impl TargetValidation {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CapabilityCheck {
-    pub id: String,
-    pub state: CapabilityState,
-    pub source: Option<String>,
-    pub detail: Option<String>,
-}
-
 /// Shared, replaceable host evidence used by authorization and status reporting.
 #[derive(Clone)]
 pub struct HostCapabilityGate(Arc<RwLock<HostCapabilitySnapshot>>);
