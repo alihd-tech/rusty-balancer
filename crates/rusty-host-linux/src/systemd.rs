@@ -94,7 +94,6 @@ impl SystemdCommandExecutor {
             "--no-pager",
             "--no-ask-password",
             action,
-            "--",
             unit,
         ])?;
         if output.status.success() {
@@ -119,7 +118,6 @@ impl SystemdExecutor for SystemdCommandExecutor {
             "--property=SubState",
             "--property=UnitFileState",
             "--property=InvocationID",
-            "--",
             unit,
         ])?;
         if !output.status.success() {
@@ -460,10 +458,15 @@ impl TypedResourceHandler for SystemdServiceHandler {
                     .ok_or_else(|| HandlerError::new("systemd unit disappeared before rollback"))?;
                 let current = Self::observed(&desired, current)?;
                 let (current_enabled, current_running) = Self::previous_state(&current)?;
-                let state_is_known_partial = (current_enabled == before_enabled
-                    || current_enabled == desired_enabled)
-                    && (current_running == before_running || current_running == desired_running);
-                if current.fingerprint != before_fingerprint && !state_is_known_partial {
+                let is_before_state =
+                    current_enabled == before_enabled && current_running == before_running;
+                let is_desired_state =
+                    current_enabled == desired_enabled && current_running == desired_running;
+                let is_apply_intermediate =
+                    current_enabled == desired_enabled && current_running == before_running;
+                let state_is_known =
+                    is_before_state || is_desired_state || is_apply_intermediate;
+                if current.fingerprint != before_fingerprint && !state_is_known {
                     return Err(HandlerError::new(
                         "systemd unit changed outside this operation; refusing to overwrite concurrent state during rollback",
                     ));
