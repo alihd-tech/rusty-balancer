@@ -49,7 +49,7 @@ Planned work:
 
 **Goal:** close operational gaps that matter under slow, overloaded, or partially failing networks.
 
-Delivered foundation: the host-independent runtime is bootstrapped before listener activation; persisted state is recovered on startup; and host-runtime readiness is reported separately from data-plane readiness. P0.5 adds strict resource schemas, a typed capability-discoverable handler registry, explicit authorization, stable idempotency, pre-change capture, post-apply verification, and verified rollback contracts. P0.6 adds evidence-backed host capability discovery and fail-closed gating. P0.7 adds host execution context, typed target identity, persisted target binding, and immediate pre-side-effect revalidation. The standalone CLI still registers no mutating handler, so these contracts do not enable host mutation by themselves.
+Delivered foundation: the host-independent runtime is bootstrapped before listener activation; persisted state is recovered on startup; and host-runtime readiness is reported separately from data-plane readiness. P0.5 adds strict resource schemas, a typed capability-discoverable handler registry, explicit authorization, stable idempotency, pre-change capture, post-apply verification, and verified rollback contracts. P0.6 adds evidence-backed host capability discovery and fail-closed gating. P0.7 adds host execution context, typed target identity, persisted target binding, and immediate pre-side-effect revalidation. The standalone CLI registers the typed systemd service provider but retains ReadOnlyAuthorizer, so the provider's mutation support is not enabled by default.
 
 Planned work:
 
