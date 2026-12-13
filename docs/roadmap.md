@@ -61,7 +61,7 @@ Planned work:
 - Expand typed Linux providers beyond the initial systemd service handler only after each resource kind has an isolated integration suite, target-bound authorization, and verified rollback behavior.
 - P0.6 delivers read-only Linux host-capability evidence, per-handler availability, platform matching, fail-closed authorization, and a fresh evidence check before each reconciliation.
 - P0.7 delivers host execution context, target-scoped operation contracts, persisted target binding, Linux host/interface/process/cgroup revalidation, and fail-closed handling for legacy in-flight plans without target identity.
-- Add authoritative systemd invocation inspection, syscall-boundary resource locking, cross-process state-store coordination, resource dependency ordering, and supervised drift reconciliation as separate, reviewable increments.
+- Add syscall-boundary resource locking, cross-process state-store coordination, resource dependency ordering, and supervised drift reconciliation as separate, reviewable increments.
 
 ### 3. Protocol and Layer 4 depth
 
