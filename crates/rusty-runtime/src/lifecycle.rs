@@ -590,6 +590,7 @@ mod tests {
                     crate::host::TargetScope::SystemdUnit {
                         unit: "test.service".into(),
                         invocation_id: None,
+                        definition_fingerprint: None,
                     },
                 ),
             })

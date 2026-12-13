@@ -27,8 +27,8 @@ pub use lifecycle::{
 };
 pub use model::{
     AddressFamily, DesiredResource, FirewallAction, FirewallPolicySpec, FirewallRule,
-    LoadBalancingAlgorithm, NetworkSpec, ObservedResource, ProcessSpec, ProcessState,
-    ProxyRouteSpec, ResourceId, ResourceKind, ResourceSpec, ResourceSpecType,
+    LoadBalancingAlgorithm, NetworkSpec, ObservedResource, ProcessSandbox, ProcessSpec,
+    ProcessState, ProxyRouteSpec, ResourceId, ResourceKind, ResourceSpec, ResourceSpecType,
     ResourceValidationError, RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue, RuntimeSnapshot,
     ServiceSpec, ServiceState, TransportProtocol, TypedDesiredResource,
 };

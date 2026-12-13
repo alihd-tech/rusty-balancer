@@ -222,7 +222,33 @@ pub enum TargetScope {
     SystemdUnit {
         unit: String,
         invocation_id: Option<String>,
+        #[serde(default)]
+        definition_fingerprint: Option<String>,
     },
+    SystemdProcess {
+        unit: String,
+        config_fingerprint: String,
+    },
+}
+
+fn valid_systemd_service_unit(unit: &str) -> bool {
+    let Some(name) = unit.strip_suffix(".service") else {
+        return false;
+    };
+    !unit.starts_with('-')
+        && unit.len() <= 255
+        && !name.is_empty()
+        && !name.ends_with('@')
+        && unit
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.@:-".contains(&byte))
+}
+
+fn valid_sha256_fingerprint(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 impl TargetScope {
@@ -295,15 +321,12 @@ impl TargetScope {
             Self::SystemdUnit {
                 unit,
                 invocation_id,
+                definition_fingerprint,
             } => {
-                if unit.is_empty()
-                    || unit.starts_with('-')
-                    || unit.len() > 255
-                    || unit.contains('/')
-                    || unit.chars().any(char::is_whitespace)
-                    || unit.chars().any(char::is_control)
-                {
-                    return Err("systemd target requires a bounded unit name".into());
+                if !valid_systemd_service_unit(unit) {
+                    return Err(
+                        "systemd service target requires a valid instantiated .service unit".into(),
+                    );
                 }
                 if invocation_id.as_ref().is_some_and(|value| {
                     value.is_empty()
@@ -313,6 +336,26 @@ impl TargetScope {
                             .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
                 }) {
                     return Err("systemd invocation ID is invalid".into());
+                }
+                if definition_fingerprint
+                    .as_ref()
+                    .is_some_and(|value| !valid_sha256_fingerprint(value))
+                {
+                    return Err("systemd unit definition fingerprint is invalid".into());
+                }
+                Ok(())
+            }
+            Self::SystemdProcess {
+                unit,
+                config_fingerprint,
+            } => {
+                if !valid_systemd_service_unit(unit)
+                    || !valid_sha256_fingerprint(config_fingerprint)
+                {
+                    return Err(
+                        "systemd process target requires a valid .service unit and SHA-256 configuration fingerprint"
+                            .into(),
+                    );
                 }
                 Ok(())
             }
@@ -378,12 +421,21 @@ impl TargetIdentity {
             return Err("target locator must be 1..=512 printable characters".into());
         }
         self.scope.validate()?;
+        match (&self.resource_kind, &self.scope) {
+            (ResourceKind::Service, TargetScope::SystemdUnit { .. })
+            | (ResourceKind::Process, TargetScope::SystemdProcess { .. }) => {}
+            (_, TargetScope::SystemdUnit { .. } | TargetScope::SystemdProcess { .. }) => {
+                return Err("systemd target scope does not match the resource kind".into());
+            }
+            _ => {}
+        }
         let expected_locator = match &self.scope {
             TargetScope::Host => "host".to_owned(),
             TargetScope::NetworkInterface { name, .. } => format!("netdev:{name}"),
             TargetScope::Process { pid, .. } => format!("pid:{pid}"),
             TargetScope::Cgroup { path, .. } => format!("cgroup:{path}"),
             TargetScope::SystemdUnit { unit, .. } => format!("systemd:{unit}"),
+            TargetScope::SystemdProcess { unit, .. } => format!("systemd-process:{unit}"),
         };
         if self.locator != expected_locator {
             return Err("target locator does not match its typed scope".into());
@@ -589,6 +641,29 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("locator does not match"));
+    }
+
+    #[test]
+    fn systemd_process_target_binds_unit_and_configuration_identity() {
+        let target = TargetIdentity::new(
+            ResourceKind::Process,
+            ResourceId("process:worker".into()),
+            "systemd-process:rusty-process-0123456789abcdef01234567.service",
+            TargetScope::SystemdProcess {
+                unit: "rusty-process-0123456789abcdef01234567.service".into(),
+                config_fingerprint: "a".repeat(64),
+            },
+        );
+        assert!(target.validate().is_ok());
+
+        let mut tampered = target;
+        if let TargetScope::SystemdProcess {
+            config_fingerprint, ..
+        } = &mut tampered.scope
+        {
+            config_fingerprint.replace_range(..1, "b");
+        }
+        assert!(tampered.validate().is_err());
     }
 
     #[test]

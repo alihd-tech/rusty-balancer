@@ -139,7 +139,7 @@ impl SystemdProcessHandler {
     ) -> Result<(), HandlerError> {
         let Some(target) = context.target.as_ref() else {
             return Err(HandlerError::new(
-                "managed process operation requires a host-scoped target identity",
+                "managed process operation requires a systemd-managed-process target identity",
             ));
         };
         target
@@ -148,19 +148,27 @@ impl SystemdProcessHandler {
         if target.resource_kind != ResourceKind::Process
             || target.resource_id != desired.id
             || context.resource_id != desired.id
-            || target.scope != TargetScope::Host
         {
             return Err(HandlerError::new(
-                "managed process target does not match the desired host resource",
+                "managed process target does not match the desired resource",
             ));
         }
         let expected_unit = Self::unit_name(desired)?;
-        if target.locator != format!("systemd-process:{expected_unit}") {
-            return Err(HandlerError::new(
-                "managed process target does not identify its deterministic systemd unit",
-            ));
+        let expected_config_fingerprint = Self::config_fingerprint(&desired.spec)?;
+        match &target.scope {
+            TargetScope::SystemdProcess {
+                unit,
+                config_fingerprint,
+            } if unit == &expected_unit
+                && config_fingerprint == &expected_config_fingerprint
+                && target.locator == format!("systemd-process:{expected_unit}") =>
+            {
+                Ok(())
+            }
+            _ => Err(HandlerError::new(
+                "managed process target does not bind its deterministic unit and configuration identity",
+            )),
         }
-        Ok(())
     }
 
     fn previous_state(before: &ObservedResource) -> Result<(bool, ProcessState), HandlerError> {
@@ -261,7 +269,10 @@ impl TypedResourceHandler for SystemdProcessHandler {
                 ResourceKind::Process,
                 desired.id.clone(),
                 format!("systemd-process:{unit}"),
-                TargetScope::Host,
+                TargetScope::SystemdProcess {
+                    unit: unit.clone(),
+                    config_fingerprint,
+                },
             ),
         })
     }
@@ -284,6 +295,7 @@ impl TypedResourceHandler for SystemdProcessHandler {
             let desired = desired.clone();
             let executor = Arc::clone(&self.executor);
             tokio::task::spawn_blocking(move || {
+                executor.wait_for_idle(&unit, std::time::Duration::from_secs(30))?;
                 let current_state = executor.inspect(&unit)?;
                 let current = Self::observed(
                     &desired,
@@ -369,6 +381,7 @@ impl TypedResourceHandler for SystemdProcessHandler {
             let desired = desired.clone();
             let executor = Arc::clone(&self.executor);
             tokio::task::spawn_blocking(move || {
+                executor.wait_for_idle(&unit, std::time::Duration::from_secs(30))?;
                 let current_state = executor.inspect(&unit)?;
                 if let Some(state) = current_state.as_ref() {
                     if state.description != Self::expected_description(&config_fingerprint) {
@@ -442,6 +455,14 @@ mod tests {
             Ok(self.units.lock().unwrap().get(unit).cloned())
         }
 
+        fn wait_for_idle(
+            &self,
+            _unit: &str,
+            _timeout: std::time::Duration,
+        ) -> Result<(), HandlerError> {
+            Ok(())
+        }
+
         fn set_enabled(&self, _unit: &str, _enabled: bool) -> Result<(), HandlerError> {
             Ok(())
         }
@@ -481,6 +502,10 @@ mod tests {
                     unit_file_state: "transient".into(),
                     invocation_id: Some("test-invocation".into()),
                     description: Self::description(config_fingerprint),
+                    fragment_path: String::new(),
+                    drop_in_paths: String::new(),
+                    need_daemon_reload: false,
+                    transient: true,
                 },
             );
             Ok(())
@@ -504,6 +529,10 @@ mod tests {
                 working_directory: None,
                 run_as_uid,
                 run_as_gid: None,
+                sandbox: rusty_runtime::ProcessSandbox::Standard,
+                memory_max_bytes: None,
+                cpu_quota_percent: None,
+                tasks_max: None,
                 state,
                 restart_policy: rusty_runtime::RestartPolicy::Never,
             },
@@ -512,6 +541,8 @@ mod tests {
 
     fn context(desired: &TypedDesiredResource<ProcessSpec>) -> rusty_runtime::handler::OperationContext {
         let unit = SystemdProcessHandler::unit_name(desired).unwrap();
+        let config_fingerprint =
+            SystemdProcessHandler::config_fingerprint(&desired.spec).unwrap();
         rusty_runtime::handler::OperationContext {
             operation_id: "operation-process-1".into(),
             idempotency_key: "operation-process-1:apply".into(),
@@ -524,9 +555,169 @@ mod tests {
                 ResourceKind::Process,
                 desired.id.clone(),
                 format!("systemd-process:{unit}"),
-                TargetScope::Host,
+                TargetScope::SystemdProcess {
+                    unit,
+                    config_fingerprint,
+                },
             )),
         }
+    }
+
+    #[tokio::test]
+    async fn reconciles_managed_process_through_the_full_runtime_engine() {
+        use rusty_runtime::{
+            AuthorizationError, AuthorizationGrant, AuthorizationRequest,
+            CapabilityGatedAuthorizer, CapabilityState, DesiredResource, ExecutionAuthorizer,
+            FileStateStore, HostCapabilityEvidence, HostCapabilityGate, HostCapabilitySnapshot,
+            HostExecutionContext, HostIdentity, HostInspector, NamespaceIdentity, ReconcileEngine,
+            ResourceHandlerRegistry, TargetValidation,
+        };
+        use std::{io, sync::Arc};
+
+        struct AllowAll;
+
+        impl ExecutionAuthorizer for AllowAll {
+            fn authorize(
+                &self,
+                request: &AuthorizationRequest,
+            ) -> Result<AuthorizationGrant, AuthorizationError> {
+                Ok(AuthorizationGrant::new(
+                    request.principal.id.clone(),
+                    "test.allow_all",
+                ))
+            }
+        }
+
+        #[derive(Clone)]
+        struct TestInspector {
+            identity: HostIdentity,
+            context: HostExecutionContext,
+            capabilities: HostCapabilitySnapshot,
+        }
+
+        impl HostInspector for TestInspector {
+            fn inspect(&self) -> Result<HostIdentity, io::Error> {
+                Ok(self.identity.clone())
+            }
+
+            fn inspect_capabilities(&self, _identity: &HostIdentity) -> HostCapabilitySnapshot {
+                self.capabilities.clone()
+            }
+
+            fn inspect_execution_context(&self) -> Result<HostExecutionContext, io::Error> {
+                Ok(self.context.clone())
+            }
+
+            fn revalidate_target(
+                &self,
+                target: &TargetIdentity,
+                expected_host: &HostExecutionContext,
+            ) -> TargetValidation {
+                if expected_host.fingerprint() != self.context.fingerprint() {
+                    return TargetValidation::mismatch(
+                        target,
+                        expected_host,
+                        "test host context changed",
+                    );
+                }
+                if target.validate().is_err()
+                    || !matches!(&target.scope, TargetScope::SystemdProcess { .. })
+                {
+                    return TargetValidation::unknown(
+                        target,
+                        expected_host,
+                        "test systemd process target is invalid",
+                    );
+                }
+                TargetValidation::verified(
+                    target,
+                    expected_host,
+                    "test systemd process unit identity is stable",
+                )
+            }
+        }
+
+        let host_identity = HostIdentity {
+            platform: "linux".into(),
+            kernel_release: "test-kernel".into(),
+        };
+        let host_context = HostExecutionContext {
+            platform: "linux".into(),
+            kernel_release: "test-kernel".into(),
+            boot_id: Some("01234567-89ab-cdef-0123-456789abcdef".into()),
+            namespaces: vec![
+                NamespaceIdentity {
+                    kind: "mnt".into(),
+                    inode: 10,
+                },
+                NamespaceIdentity {
+                    kind: "net".into(),
+                    inode: 11,
+                },
+                NamespaceIdentity {
+                    kind: "pid".into(),
+                    inode: 12,
+                },
+            ],
+            cgroup_membership: Some("0::/".into()),
+            observed_at_unix_ms: 1,
+        };
+        let mut host_capabilities = HostCapabilitySnapshot::unknown(&host_identity);
+        host_capabilities.execution_context_fingerprint = Some(host_context.fingerprint());
+        for capability in [SYSTEMD_CAPABILITY, SYSTEMD_RUN_CAPABILITY] {
+            host_capabilities.capabilities.insert(
+                capability.into(),
+                HostCapabilityEvidence {
+                    state: CapabilityState::Available,
+                    source: "test inspector".into(),
+                    detail: Some("fake systemd executor is available".into()),
+                },
+            );
+        }
+        let inspector = TestInspector {
+            identity: host_identity,
+            context: host_context,
+            capabilities: host_capabilities.clone(),
+        };
+        let gate = HostCapabilityGate::new(host_capabilities);
+
+        let executor = Arc::new(FakeProcessExecutor::default());
+        let handler = SystemdProcessHandler::new(executor.clone());
+        let mut registry = ResourceHandlerRegistry::default();
+        registry.register(handler).unwrap();
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "rusty-process-engine-{}-{nonce}",
+            std::process::id()
+        ));
+        let path = directory.join("state.json");
+        let store = FileStateStore::new(&path).unwrap();
+        let engine = ReconcileEngine::with_host_inspector(
+            registry,
+            CapabilityGatedAuthorizer::new(AllowAll, gate),
+            store,
+            Arc::new(inspector),
+        );
+
+        let desired = desired(ProcessState::Running, Some(1000));
+        let resource = DesiredResource {
+            id: desired.id.clone(),
+            kind: ResourceKind::Process,
+            revision: desired.revision,
+            spec: serde_json::to_value(&desired.spec).unwrap(),
+        };
+        let report = engine.reconcile(&[resource]).await.unwrap();
+
+        assert_eq!(report.applied, 1);
+        assert!(report.failed.is_empty());
+        assert_eq!(executor.actions.lock().unwrap().len(), 1);
+        assert!(executor.actions.lock().unwrap()[0].starts_with("launch:"));
+
+        tokio::fs::remove_dir_all(directory).await.unwrap();
     }
 
     #[tokio::test]

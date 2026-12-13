@@ -1,17 +1,18 @@
 use crate::command;
 use rusty_runtime::{
     fingerprint, ExecutionPlan, HandlerError, HandlerFuture, ObservedResource,
-    ProcessSpec, ResourceHandlerCapabilities, ResourceKind, ResourceSpecType,
+    ProcessSandbox, ProcessSpec, ResourceHandlerCapabilities, ResourceKind, ResourceSpecType,
     RestartPolicy, ServiceSpec, ServiceState, TargetIdentity, TargetScope,
     TypedDesiredResource, TypedResourceHandler,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 const SYSTEMD_CAPABILITY: &str = "host.linux.service_manager.systemd";
@@ -26,9 +27,24 @@ pub struct SystemdUnitState {
     pub unit_file_state: String,
     pub invocation_id: Option<String>,
     pub description: String,
+    pub fragment_path: String,
+    pub drop_in_paths: String,
+    pub need_daemon_reload: bool,
+    pub transient: bool,
 }
 
 impl SystemdUnitState {
+    fn definition_fingerprint(&self) -> String {
+        systemd_unit_definition_fingerprint(
+            &self.load_state,
+            &self.description,
+            &self.fragment_path,
+            &self.drop_in_paths,
+            self.need_daemon_reload,
+            self.transient,
+        )
+    }
+
     fn enabled(&self) -> bool {
         matches!(
             self.unit_file_state.as_str(),
@@ -54,6 +70,15 @@ impl SystemdUnitState {
 /// typed state changes only; arbitrary systemctl arguments are never exposed.
 pub trait SystemdExecutor: Send + Sync {
     fn inspect(&self, unit: &str) -> Result<Option<SystemdUnitState>, HandlerError>;
+
+    /// Custom executors must prove that the manager has no pending job for the
+    /// target before another mutation. The default denies mutation safely.
+    fn wait_for_idle(&self, unit: &str, _timeout: Duration) -> Result<(), HandlerError> {
+        Err(HandlerError::new(format!(
+            "systemd executor cannot prove that manager jobs for {unit} have settled"
+        )))
+    }
+
     fn set_enabled(&self, unit: &str, enabled: bool) -> Result<(), HandlerError>;
     fn set_running(&self, unit: &str, running: bool) -> Result<(), HandlerError>;
 }
@@ -105,20 +130,52 @@ impl SystemdCommandExecutor {
         }
     }
 
-    fn invoke(&self, args: &[&str]) -> Result<command::CommandOutput, HandlerError> {
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    fn invoke_raw(&self, args: &[&str]) -> std::io::Result<command::CommandOutput> {
         command::run(&self.systemctl_path, args, self.timeout, MAX_COMMAND_OUTPUT)
+    }
+
+    fn invoke(&self, args: &[&str]) -> Result<command::CommandOutput, HandlerError> {
+        self.invoke_raw(args)
             .map_err(|error| HandlerError::new(format!("systemctl execution failed: {error}")))
     }
 
     fn action(&self, action: &str, unit: &str) -> Result<(), HandlerError> {
-        let output = self.invoke(&["--system", "--no-pager", "--no-ask-password", action, unit])?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(HandlerError::new(format!(
-                "systemctl {action} failed for {unit}: {}",
-                bounded_stderr(&output.stderr)
-            )))
+        let args = ["--system", "--no-pager", "--no-ask-password", action, unit];
+        match self.invoke_raw(&args) {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => {
+                self.wait_for_idle(unit, self.timeout)?;
+                Err(HandlerError::new(format!(
+                    "systemctl {action} failed for {unit}: {}",
+                    bounded_stderr(&output.stderr)
+                )))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                self.wait_for_idle(unit, self.timeout)?;
+                let state = self.inspect(unit)?;
+                let reached = state.as_ref().is_some_and(|state| match action {
+                    "enable" => state.enabled(),
+                    "disable" => !state.enabled(),
+                    "start" => state.active_state == "active",
+                    "stop" => state.active_state == "inactive",
+                    _ => false,
+                });
+                if reached {
+                    Ok(())
+                } else {
+                    Err(HandlerError::new(format!(
+                        "systemctl {action} timed out for {unit}; the manager job settled but the requested state could not be verified"
+                    )))
+                }
+            }
+            Err(error) => Err(HandlerError::new(format!(
+                "systemctl execution failed for {unit}: {error}"
+            ))),
         }
     }
 }
@@ -135,6 +192,10 @@ impl SystemdExecutor for SystemdCommandExecutor {
             "--property=UnitFileState",
             "--property=InvocationID",
             "--property=Description",
+            "--property=FragmentPath",
+            "--property=DropInPaths",
+            "--property=NeedDaemonReload",
+            "--property=Transient",
             unit,
         ])?;
         if !output.status.success() {
@@ -151,10 +212,7 @@ impl SystemdExecutor for SystemdCommandExecutor {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            if properties
-                .insert(key.to_owned(), value.to_owned())
-                .is_some()
-            {
+            if properties.insert(key.to_owned(), value.to_owned()).is_some() {
                 return Err(HandlerError::new(
                     "systemd returned duplicate unit properties",
                 ));
@@ -178,11 +236,52 @@ impl SystemdExecutor for SystemdCommandExecutor {
         Ok(Some(SystemdUnitState {
             load_state,
             active_state: required_property(&properties, "ActiveState")?,
-            sub_state: properties.get("SubState").cloned().unwrap_or_default(),
-            unit_file_state: properties.get("UnitFileState").cloned().unwrap_or_default(),
+            sub_state: required_property(&properties, "SubState")?,
+            unit_file_state: required_property(&properties, "UnitFileState")?,
             invocation_id,
-            description: properties.get("Description").cloned().unwrap_or_default(),
+            description: required_property(&properties, "Description")?,
+            fragment_path: required_property(&properties, "FragmentPath")?,
+            drop_in_paths: required_property(&properties, "DropInPaths")?,
+            need_daemon_reload: boolean_property(&properties, "NeedDaemonReload")?,
+            transient: boolean_property(&properties, "Transient")?,
         }))
+    }
+
+    fn wait_for_idle(&self, unit: &str, timeout: Duration) -> Result<(), HandlerError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let command_timeout = timeout.min(Duration::from_secs(3));
+            let output = command::run(
+                &self.systemctl_path,
+                &["--system", "--no-pager", "--no-legend", "list-jobs"],
+                command_timeout,
+                MAX_COMMAND_OUTPUT,
+            )
+            .map_err(|error| {
+                HandlerError::new(format!("could not inspect systemd manager jobs: {error}"))
+            })?;
+            if !output.status.success() {
+                return Err(HandlerError::new(format!(
+                    "systemd manager job inspection failed: {}",
+                    bounded_stderr(&output.stderr)
+                )));
+            }
+            let text = String::from_utf8(output.stdout)
+                .map_err(|_| HandlerError::new("systemd returned non-UTF-8 job output"))?;
+            let pending = text.lines().any(|line| {
+                let mut fields = line.split_whitespace();
+                fields.next().is_some() && fields.next() == Some(unit)
+            });
+            if !pending {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(HandlerError::new(format!(
+                    "systemd still has a pending manager job for {unit}; refusing another mutation"
+                )));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn set_enabled(&self, unit: &str, enabled: bool) -> Result<(), HandlerError> {
@@ -194,6 +293,36 @@ impl SystemdExecutor for SystemdCommandExecutor {
     }
 }
 
+fn boolean_property(
+    properties: &BTreeMap<String, String>,
+    key: &str,
+) -> Result<bool, HandlerError> {
+    match required_property(properties, key)?.as_str() {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        value => Err(HandlerError::new(format!(
+            "systemd returned an invalid {key} value: {value}"
+        ))),
+    }
+}
+
+pub(crate) fn systemd_unit_definition_fingerprint(
+    load_state: &str,
+    description: &str,
+    fragment_path: &str,
+    drop_in_paths: &str,
+    need_daemon_reload: bool,
+    transient: bool,
+) -> String {
+    fingerprint(&json!({
+        "load_state": load_state,
+        "description": description,
+        "fragment_path": fragment_path,
+        "drop_in_paths": drop_in_paths,
+        "need_daemon_reload": need_daemon_reload,
+        "transient": transient,
+    }))
+}
 
 impl SystemdProcessExecutor for SystemdCommandExecutor {
     fn start_process(
@@ -224,7 +353,38 @@ impl SystemdProcessExecutor for SystemdCommandExecutor {
             OsString::from("--property=KillMode=control-group"),
             OsString::from(format!("--property=User={uid}")),
             OsString::from("--property=TimeoutStopSec=15s"),
+            OsString::from("--property=NoNewPrivileges=yes"),
+            OsString::from("--property=PrivateTmp=yes"),
+            OsString::from("--property=ProtectKernelTunables=yes"),
+            OsString::from("--property=ProtectKernelModules=yes"),
+            OsString::from("--property=ProtectControlGroups=yes"),
+            OsString::from("--property=ProtectKernelLogs=yes"),
+            OsString::from("--property=RestrictSUIDSGID=yes"),
+            OsString::from("--property=LockPersonality=yes"),
+            OsString::from("--property=RestrictRealtime=yes"),
         ];
+        if spec.sandbox == ProcessSandbox::Hardened {
+            args.extend([
+                OsString::from("--property=ProtectSystem=full"),
+                OsString::from("--property=ProtectHome=read-only"),
+                OsString::from("--property=PrivateDevices=yes"),
+                OsString::from("--property=ProtectClock=yes"),
+                OsString::from("--property=ProtectHostname=yes"),
+            ]);
+        }
+        if let Some(memory_max_bytes) = spec.memory_max_bytes {
+            args.push(OsString::from(format!(
+                "--property=MemoryMax={memory_max_bytes}"
+            )));
+        }
+        if let Some(cpu_quota_percent) = spec.cpu_quota_percent {
+            args.push(OsString::from(format!(
+                "--property=CPUQuota={cpu_quota_percent}%"
+            )));
+        }
+        if let Some(tasks_max) = spec.tasks_max {
+            args.push(OsString::from(format!("--property=TasksMax={tasks_max}")));
+        }
         if let Some(gid) = spec.run_as_gid {
             args.push(OsString::from(format!("--property=Group={gid}")));
         }
@@ -232,7 +392,9 @@ impl SystemdProcessExecutor for SystemdCommandExecutor {
             let directory = directory.to_str().ok_or_else(|| {
                 HandlerError::new("process working directory must be valid UTF-8 for systemd")
             })?;
-            args.push(OsString::from(format!("--property=WorkingDirectory={directory}")));
+            args.push(OsString::from(format!(
+                "--property=WorkingDirectory={directory}"
+            )));
         }
         for (key, value) in &spec.environment {
             args.push(OsString::from(format!("--setenv={key}={value}")));
@@ -241,20 +403,39 @@ impl SystemdProcessExecutor for SystemdCommandExecutor {
         args.push(spec.executable.as_os_str().to_os_string());
         args.extend(spec.args.iter().map(|arg| OsString::from(arg.as_str())));
 
-        let output = command::run_os(
+        let expected_description = format!("rusty-process:{config_fingerprint}");
+        match command::run_os(
             &self.systemd_run_path,
             &args,
             self.timeout,
             MAX_COMMAND_OUTPUT,
-        )
-        .map_err(|error| HandlerError::new(format!("systemd-run execution failed: {error}")))?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(HandlerError::new(format!(
-                "systemd-run could not start managed process: {}",
-                bounded_stderr(&output.stderr)
-            )))
+        ) {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => {
+                self.wait_for_idle(unit, self.timeout)?;
+                Err(HandlerError::new(format!(
+                    "systemd-run could not start managed process: {}",
+                    bounded_stderr(&output.stderr)
+                )))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                self.wait_for_idle(unit, self.timeout)?;
+                let state = self.inspect(unit)?;
+                if state.as_ref().is_some_and(|state| {
+                    state.load_state == "loaded"
+                        && state.active_state == "active"
+                        && state.description == expected_description
+                }) {
+                    Ok(())
+                } else {
+                    Err(HandlerError::new(format!(
+                        "systemd-run timed out for {unit}; the manager job settled but the managed process could not be verified"
+                    )))
+                }
+            }
+            Err(error) => Err(HandlerError::new(format!(
+                "systemd-run execution failed: {error}"
+            ))),
         }
     }
 }
@@ -295,9 +476,32 @@ impl SystemdServiceHandler {
             ));
         }
         match &target.scope {
-            TargetScope::SystemdUnit { unit, .. } if unit == &desired.spec.unit => Ok(()),
+            TargetScope::SystemdUnit {
+                unit,
+                definition_fingerprint: Some(definition_fingerprint),
+                ..
+            } if unit == &desired.spec.unit && is_sha256_fingerprint(definition_fingerprint) => {
+                Ok(())
+            }
             _ => Err(HandlerError::new(
-                "systemd service target does not identify the requested unit",
+                "systemd service target must bind the requested unit and its definition fingerprint",
+            )),
+        }
+    }
+
+    fn target_definition_fingerprint(
+        context: &rusty_runtime::handler::OperationContext,
+    ) -> Result<String, HandlerError> {
+        let target = context.target.as_ref().ok_or_else(|| {
+            HandlerError::new("systemd service operation requires a target-scoped identity")
+        })?;
+        match &target.scope {
+            TargetScope::SystemdUnit {
+                definition_fingerprint: Some(value),
+                ..
+            } if is_sha256_fingerprint(value) => Ok(value.clone()),
+            _ => Err(HandlerError::new(
+                "systemd service target has no valid definition fingerprint",
             )),
         }
     }
@@ -316,8 +520,26 @@ impl SystemdServiceHandler {
         let spec = serde_json::to_value(&actual).map_err(|error| {
             HandlerError::new(format!("encode observed service state: {error}"))
         })?;
+        let definition_fingerprint = state.definition_fingerprint();
         let mut attributes = BTreeMap::new();
         attributes.insert("unit".into(), Value::String(desired.spec.unit.clone()));
+        attributes.insert(
+            "unit_definition_fingerprint".into(),
+            Value::String(definition_fingerprint),
+        );
+        attributes.insert(
+            "need_daemon_reload".into(),
+            Value::Bool(state.need_daemon_reload),
+        );
+        attributes.insert(
+            "fragment_path".into(),
+            Value::String(state.fragment_path.clone()),
+        );
+        attributes.insert(
+            "drop_in_paths".into(),
+            Value::String(state.drop_in_paths.clone()),
+        );
+        attributes.insert("transient".into(), Value::Bool(state.transient));
         attributes.insert("enabled".into(), Value::Bool(enabled));
         attributes.insert(
             "state".into(),
@@ -434,6 +656,27 @@ impl TypedResourceHandler for SystemdServiceHandler {
         if desired.spec.state == ServiceState::Running && load_state == "masked" {
             return Err(HandlerError::new("masked systemd units cannot be started"));
         }
+        let need_daemon_reload = before
+            .attributes
+            .get("need_daemon_reload")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                HandlerError::new("systemd observation has no NeedDaemonReload evidence")
+            })?;
+        if need_daemon_reload {
+            return Err(HandlerError::new(
+                "systemd unit definition has pending changes; run daemon-reload before reconciliation",
+            ));
+        }
+        let definition_fingerprint = before
+            .attributes
+            .get("unit_definition_fingerprint")
+            .and_then(Value::as_str)
+            .filter(|value| is_sha256_fingerprint(value))
+            .ok_or_else(|| {
+                HandlerError::new("systemd observation has no valid unit definition fingerprint")
+            })?
+            .to_owned();
         let unit_file_state = before
             .attributes
             .get("unit_file_state")
@@ -460,6 +703,7 @@ impl TypedResourceHandler for SystemdServiceHandler {
                 // Invocation identity changes on a legitimate start/stop. The
                 // stable target is the loaded unit; invocation is separate evidence.
                 invocation_id: None,
+                definition_fingerprint: Some(definition_fingerprint),
             },
         );
         Ok(ExecutionPlan {
@@ -483,6 +727,20 @@ impl TypedResourceHandler for SystemdServiceHandler {
                 HandlerError::new("systemd service apply requires a captured pre-change state")
             })?;
             let (was_enabled, was_running) = Self::previous_state(before)?;
+            let expected_definition_fingerprint =
+                Self::target_definition_fingerprint(context)?;
+            let before_definition_fingerprint = before
+                .attributes
+                .get("unit_definition_fingerprint")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    HandlerError::new("captured service state has no unit definition fingerprint")
+                })?;
+            if before_definition_fingerprint != expected_definition_fingerprint {
+                return Err(HandlerError::new(
+                    "service operation target does not match the captured unit definition",
+                ));
+            }
             let unit = desired.spec.unit.clone();
             let desired = desired.clone();
             let expected_before = before.fingerprint.clone();
@@ -490,13 +748,21 @@ impl TypedResourceHandler for SystemdServiceHandler {
             let enabled = desired.spec.enabled;
             let running = desired.spec.state == ServiceState::Running;
             tokio::task::spawn_blocking(move || {
+                executor.wait_for_idle(&unit, COMMAND_TIMEOUT)?;
                 let current = executor
                     .inspect(&unit)?
                     .ok_or_else(|| HandlerError::new("systemd unit disappeared before apply"))?;
                 let current = Self::observed(&desired, current)?;
-                if current.fingerprint != expected_before {
+                let current_definition_fingerprint = current
+                    .attributes
+                    .get("unit_definition_fingerprint")
+                    .and_then(Value::as_str);
+                if current.fingerprint != expected_before
+                    || current_definition_fingerprint
+                        != Some(expected_definition_fingerprint.as_str())
+                {
                     return Err(HandlerError::new(
-                        "systemd unit state changed after planning; refusing to overwrite a concurrent change",
+                        "systemd unit state or definition changed after planning; refusing to overwrite a concurrent change",
                     ));
                 }
                 if was_enabled != enabled {
@@ -525,6 +791,20 @@ impl TypedResourceHandler for SystemdServiceHandler {
                 HandlerError::new("systemd rollback requires a captured pre-change state")
             })?;
             let (before_enabled, before_running) = Self::previous_state(before)?;
+            let expected_definition_fingerprint =
+                Self::target_definition_fingerprint(context)?;
+            let before_definition_fingerprint = before
+                .attributes
+                .get("unit_definition_fingerprint")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    HandlerError::new("captured service state has no unit definition fingerprint")
+                })?;
+            if before_definition_fingerprint != expected_definition_fingerprint {
+                return Err(HandlerError::new(
+                    "service rollback target does not match the captured unit definition",
+                ));
+            }
             let unit = desired.spec.unit.clone();
             let desired = desired.clone();
             let before_fingerprint = before.fingerprint.clone();
@@ -532,10 +812,22 @@ impl TypedResourceHandler for SystemdServiceHandler {
             let desired_running = desired.spec.state == ServiceState::Running;
             let executor = Arc::clone(&self.executor);
             tokio::task::spawn_blocking(move || {
+                executor.wait_for_idle(&unit, COMMAND_TIMEOUT)?;
                 let current = executor
                     .inspect(&unit)?
                     .ok_or_else(|| HandlerError::new("systemd unit disappeared before rollback"))?;
                 let current = Self::observed(&desired, current)?;
+                let current_definition_fingerprint = current
+                    .attributes
+                    .get("unit_definition_fingerprint")
+                    .and_then(Value::as_str);
+                if current_definition_fingerprint
+                    != Some(expected_definition_fingerprint.as_str())
+                {
+                    return Err(HandlerError::new(
+                        "systemd unit definition changed after the operation; refusing rollback against a different definition",
+                    ));
+                }
                 let (current_enabled, current_running) = Self::previous_state(&current)?;
                 let is_before_state =
                     current_enabled == before_enabled && current_running == before_running;
@@ -563,6 +855,13 @@ impl TypedResourceHandler for SystemdServiceHandler {
             Ok(())
         })
     }
+}
+
+fn is_sha256_fingerprint(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn required_property(
@@ -594,6 +893,10 @@ mod tests {
     impl SystemdExecutor for FakeSystemd {
         fn inspect(&self, unit: &str) -> Result<Option<SystemdUnitState>, HandlerError> {
             Ok(self.units.lock().unwrap().get(unit).cloned())
+        }
+
+        fn wait_for_idle(&self, _unit: &str, _timeout: Duration) -> Result<(), HandlerError> {
+            Ok(())
         }
 
         fn set_enabled(&self, unit: &str, enabled: bool) -> Result<(), HandlerError> {
@@ -640,6 +943,10 @@ mod tests {
             unit_file_state: if enabled { "enabled" } else { "disabled" }.into(),
             invocation_id: None,
             description: "test-unit".into(),
+            fragment_path: "/usr/lib/systemd/system/nginx.service".into(),
+            drop_in_paths: String::new(),
+            need_daemon_reload: false,
+            transient: false,
         }
     }
 
@@ -661,6 +968,7 @@ mod tests {
             TargetScope::SystemdUnit {
                 unit: desired.spec.unit.clone(),
                 invocation_id: None,
+                definition_fingerprint: Some(state(false, false).definition_fingerprint()),
             },
         );
         rusty_runtime::handler::OperationContext {
@@ -714,6 +1022,10 @@ mod tests {
             working_directory: None,
             run_as_uid: Some(1000),
             run_as_gid: Some(1000),
+            sandbox: ProcessSandbox::Hardened,
+            memory_max_bytes: Some(536_870_912),
+            cpu_quota_percent: Some(150),
+            tasks_max: Some(128),
             state: ProcessState::Running,
             restart_policy: RestartPolicy::Never,
         };
@@ -725,6 +1037,13 @@ mod tests {
         assert!(output.contains("--collect"));
         assert!(output.contains("--property=User=1000"));
         assert!(output.contains("--property=Group=1000"));
+        assert!(output.contains("--property=NoNewPrivileges=yes"));
+        assert!(output.contains("--property=PrivateTmp=yes"));
+        assert!(output.contains("--property=ProtectSystem=full"));
+        assert!(output.contains("--property=ProtectHome=read-only"));
+        assert!(output.contains("--property=MemoryMax=536870912"));
+        assert!(output.contains("--property=CPUQuota=150%"));
+        assert!(output.contains("--property=TasksMax=128"));
         assert!(output.contains("--setenv=TOKEN=value with spaces"));
         assert!(output.contains("60; not shell syntax"));
         fs::remove_dir_all(root).unwrap();
@@ -834,9 +1153,102 @@ mod tests {
         assert_eq!(plan.target.locator, "systemd:nginx.service");
         assert!(matches!(
             plan.target.scope,
-            TargetScope::SystemdUnit { ref unit, invocation_id: None } if unit == "nginx.service"
+            TargetScope::SystemdUnit {
+                ref unit,
+                invocation_id: None,
+                definition_fingerprint: Some(_),
+            } if unit == "nginx.service"
         ));
         assert!(plan.reversible);
+    }
+
+    #[tokio::test]
+    async fn refuses_to_apply_when_the_unit_definition_changes_after_planning() {
+        let fake = fake();
+        let handler = SystemdServiceHandler::new(fake.clone());
+        let desired = desired(ServiceState::Running, true);
+        let before = observed(&desired, false, false);
+        let plan = handler.plan(&desired, Some(&before)).unwrap();
+        let context = context(&desired);
+        fake.units
+            .lock()
+            .unwrap()
+            .get_mut("nginx.service")
+            .unwrap()
+            .fragment_path = "/etc/systemd/system/nginx.service".into();
+
+        let error = handler
+            .apply(&desired, &plan, Some(&before), &context)
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("definition changed"));
+        assert!(fake.actions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_to_rollback_when_the_unit_definition_changes() {
+        let fake = fake();
+        let handler = SystemdServiceHandler::new(fake.clone());
+        let desired = desired(ServiceState::Running, true);
+        let before = observed(&desired, false, false);
+        let context = context(&desired);
+        fake.units
+            .lock()
+            .unwrap()
+            .get_mut("nginx.service")
+            .unwrap()
+            .fragment_path = "/etc/systemd/system/nginx.service".into();
+
+        let error = handler
+            .rollback(&desired, Some(&before), &context)
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("definition changed"));
+        assert!(fake.actions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn refuses_to_plan_when_systemd_has_unreloaded_unit_changes() {
+        let handler = SystemdServiceHandler::default();
+        let desired = desired(ServiceState::Running, true);
+        let mut before = observed(&desired, false, false);
+        before
+            .attributes
+            .insert("need_daemon_reload".into(), Value::Bool(true));
+
+        let error = handler.plan(&desired, Some(&before)).unwrap_err();
+
+        assert!(error.to_string().contains("daemon-reload"));
+    }
+
+    #[test]
+    fn systemd_action_timeout_waits_for_manager_idle_and_reobserves_state() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!(
+            "rusty-systemd-timeout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let script = root.join("systemctl");
+        fs::write(
+            &script,
+            "#!/bin/sh\ncase \" $* \" in\n  *\" start \"*) exec /usr/bin/sleep 1 ;;\n  *\" list-jobs \"*) printf '0 jobs listed.\\n' ;;\n  *\" show \"*) printf 'LoadState=loaded\\nActiveState=active\\nSubState=running\\nUnitFileState=enabled\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\nDescription=test-unit\\nFragmentPath=/usr/lib/systemd/system/nginx.service\\nDropInPaths=\\nNeedDaemonReload=no\\nTransient=no\\n' ;;\n  *) exit 2 ;;\nesac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let executor = SystemdCommandExecutor::with_paths(&script, &script)
+            .with_timeout(Duration::from_millis(50));
+        executor.set_running("nginx.service", true).unwrap();
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

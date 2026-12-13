@@ -57,7 +57,10 @@ impl LinuxHost {
         self
     }
 
-    fn inspect_systemd_unit(&self, unit: &str) -> Result<(String, Option<String>), io::Error> {
+    fn inspect_systemd_unit(
+        &self,
+        unit: &str,
+    ) -> Result<(String, Option<String>, String, String), io::Error> {
         let output = crate::command::run(
             &self.systemctl_path,
             &[
@@ -66,6 +69,11 @@ impl LinuxHost {
                 "show",
                 "--property=LoadState",
                 "--property=InvocationID",
+                "--property=Description",
+                "--property=FragmentPath",
+                "--property=DropInPaths",
+                "--property=NeedDaemonReload",
+                "--property=Transient",
                 unit,
             ],
             std::time::Duration::from_secs(3),
@@ -82,21 +90,71 @@ impl LinuxHost {
                 "systemctl returned non-UTF-8 output",
             )
         })?;
-        let mut load_state = None;
-        let mut invocation_id = None;
+        let mut properties = BTreeMap::new();
         for line in text.lines() {
-            if let Some((key, value)) = line.split_once('=') {
-                match key {
-                    "LoadState" => load_state = Some(value.to_owned()),
-                    "InvocationID" => invocation_id = (!value.is_empty()).then(|| value.to_owned()),
-                    _ => {}
-                }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if properties.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "systemctl returned duplicate unit properties",
+                ));
             }
         }
-        let load_state = load_state.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "systemctl omitted LoadState")
-        })?;
-        Ok((load_state, invocation_id))
+        let required = |key: &str| {
+            properties.get(key).cloned().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("systemctl omitted {key}"),
+                )
+            })
+        };
+        let load_state = required("LoadState")?;
+        if load_state == "not-found" {
+            return Ok((load_state, None, String::new(), String::new()));
+        }
+        let invocation_id = properties
+            .get("InvocationID")
+            .filter(|value| !value.is_empty())
+            .cloned();
+        let description = required("Description")?;
+        let fragment_path = required("FragmentPath")?;
+        let drop_in_paths = required("DropInPaths")?;
+        let need_daemon_reload = match required("NeedDaemonReload")?.as_str() {
+            "yes" => true,
+            "no" => false,
+            value => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("systemctl returned invalid NeedDaemonReload value {value}"),
+                ));
+            }
+        };
+        let transient = match required("Transient")?.as_str() {
+            "yes" => true,
+            "no" => false,
+            value => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("systemctl returned invalid Transient value {value}"),
+                ));
+            }
+        };
+        let definition_fingerprint = crate::systemd::systemd_unit_definition_fingerprint(
+            &load_state,
+            &description,
+            &fragment_path,
+            &drop_in_paths,
+            need_daemon_reload,
+            transient,
+        );
+        Ok((
+            load_state,
+            invocation_id,
+            description,
+            definition_fingerprint,
+        ))
     }
 
     fn inspect_cgroup_target(&self, path: &str) -> Result<std::fs::Metadata, io::Error> {
@@ -630,28 +688,72 @@ impl HostInspector for LinuxHost {
             TargetScope::SystemdUnit {
                 unit,
                 invocation_id,
+                definition_fingerprint,
             } => match self.inspect_systemd_unit(unit) {
-                Ok((load_state, _)) if load_state == "not-found" => {
+                Ok((load_state, _, _, _)) if load_state == "not-found" => {
                     mismatch("systemd unit no longer exists".into())
                 }
-                Ok((load_state, _)) if !matches!(load_state.as_str(), "loaded" | "masked") => {
+                Ok((load_state, _, _, _))
+                    if !matches!(load_state.as_str(), "loaded" | "masked") =>
+                {
                     unknown(format!(
                         "systemd unit has unsupported load state {load_state}"
                     ))
                 }
-                Ok((_, actual_invocation))
+                Ok((_, actual_invocation, _, _))
                     if invocation_id
                         .as_ref()
                         .is_some_and(|expected| actual_invocation.as_ref() != Some(expected)) =>
                 {
                     mismatch("systemd unit invocation identity changed".into())
                 }
+                Ok((_, _, _, actual_definition))
+                    if definition_fingerprint
+                        .as_ref()
+                        .is_some_and(|expected| expected != &actual_definition) =>
+                {
+                    mismatch("systemd unit definition identity changed".into())
+                }
+                Ok((_, _, _, _)) if definition_fingerprint.is_none() => {
+                    unknown("systemd unit target has no captured definition fingerprint".into())
+                }
                 Ok(_) => TargetValidation::verified(
                     target,
                     &current,
-                    "systemd manager confirms the target unit is loaded",
+                    "systemd manager confirms the target unit and definition identity",
                 ),
                 Err(error) => unknown(format!("could not inspect systemd unit identity: {error}")),
+            },
+            TargetScope::SystemdProcess {
+                unit,
+                config_fingerprint,
+            } => match self.inspect_systemd_unit(unit) {
+                Ok((load_state, _, _, _)) if load_state == "not-found" => {
+                    TargetValidation::verified(
+                        target,
+                        &current,
+                        "deterministic systemd process unit is absent and available for creation",
+                    )
+                }
+                Ok((load_state, _, description, _))
+                    if load_state == "loaded"
+                        && description == format!("rusty-process:{config_fingerprint}") =>
+                {
+                    TargetValidation::verified(
+                        target,
+                        &current,
+                        "systemd process unit is owned by the captured configuration",
+                    )
+                }
+                Ok((load_state, _, _, _)) if load_state == "loaded" => {
+                    mismatch("systemd process unit is owned by a different configuration".into())
+                }
+                Ok((load_state, _, _, _)) => mismatch(format!(
+                    "systemd process unit cannot be safely adopted in load state {load_state}"
+                )),
+                Err(error) => unknown(format!(
+                    "could not inspect systemd process unit identity: {error}"
+                )),
             },
         }
     }
@@ -922,12 +1024,20 @@ mod tests {
         let systemctl = root.join("systemctl");
         std::fs::write(
             &systemctl,
-            "#!/bin/sh\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\n'\n",
+            "#!/bin/sh\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\nDescription=test-unit\\nFragmentPath=/usr/lib/systemd/system/nginx.service\\nDropInPaths=\\nNeedDaemonReload=no\\nTransient=no\\n'\n",
         )
         .unwrap();
         std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o700)).unwrap();
         let host = host.with_systemctl_path(&systemctl);
         let context = host.inspect_execution_context().unwrap();
+        let definition_fingerprint = crate::systemd::systemd_unit_definition_fingerprint(
+            "loaded",
+            "test-unit",
+            "/usr/lib/systemd/system/nginx.service",
+            "",
+            false,
+            false,
+        );
         let target = TargetIdentity::new(
             rusty_runtime::model::ResourceKind::Service,
             rusty_runtime::model::ResourceId("service:web".into()),
@@ -935,6 +1045,7 @@ mod tests {
             TargetScope::SystemdUnit {
                 unit: "nginx.service".into(),
                 invocation_id: None,
+                definition_fingerprint: Some(definition_fingerprint.clone()),
             },
         );
         assert_eq!(
@@ -949,10 +1060,60 @@ mod tests {
             TargetScope::SystemdUnit {
                 unit: "nginx.service".into(),
                 invocation_id: Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into()),
+                definition_fingerprint: Some(definition_fingerprint.clone()),
             },
         );
         assert_eq!(
             host.revalidate_target(&stale, &context).state,
+            rusty_runtime::TargetValidationState::Mismatch
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidates_systemd_process_units_by_configuration_ownership() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, host) = execution_fixture("systemd-process");
+        let systemctl = root.join("systemctl");
+        let config_fingerprint = "b".repeat(64);
+        std::fs::write(
+            &systemctl,
+            format!(
+                "#!/bin/sh\\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\nDescription=rusty-process:{config_fingerprint}\\nFragmentPath=\\nDropInPaths=\\nNeedDaemonReload=no\\nTransient=yes\\n'\\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let host = host.with_systemctl_path(&systemctl);
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Process,
+            rusty_runtime::model::ResourceId("process:worker".into()),
+            "systemd-process:rusty-process-0123456789abcdef01234567.service",
+            TargetScope::SystemdProcess {
+                unit: "rusty-process-0123456789abcdef01234567.service".into(),
+                config_fingerprint: config_fingerprint.clone(),
+            },
+        );
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+
+        std::fs::write(&systemctl, "#!/bin/sh\\nprintf 'LoadState=not-found\\n'\\n").unwrap();
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+
+        std::fs::write(
+            &systemctl,
+            "#!/bin/sh\\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\nDescription=unowned-service\\nFragmentPath=/usr/lib/systemd/system/unowned.service\\nDropInPaths=\\nNeedDaemonReload=no\\nTransient=no\\n'\\n",
+        )
+        .unwrap();
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
             rusty_runtime::TargetValidationState::Mismatch
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -970,6 +1131,7 @@ mod tests {
             TargetScope::SystemdUnit {
                 unit: "nginx.service".into(),
                 invocation_id: None,
+                definition_fingerprint: Some("a".repeat(64)),
             },
         );
 

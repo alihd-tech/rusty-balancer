@@ -1,9 +1,13 @@
 use std::{
     ffi::OsString,
-    io,
+    io::{self, Read},
     path::Path,
     process::{Command, ExitStatus, Stdio},
-    thread,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -45,27 +49,50 @@ pub fn run_os(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("host command stdout pipe was not created"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("host command stderr pipe was not created"))?;
+    let output_limit_exceeded = Arc::new(AtomicBool::new(false));
+    let stdout_reader =
+        spawn_bounded_reader(stdout, max_output_bytes, Arc::clone(&output_limit_exceeded));
+    let stderr_reader =
+        spawn_bounded_reader(stderr, max_output_bytes, Arc::clone(&output_limit_exceeded));
 
     let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            let output = child.wait_with_output()?;
-            if output.stdout.len() > max_output_bytes || output.stderr.len() > max_output_bytes {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "host command output exceeded its configured limit",
-                ));
+    let status = loop {
+        if output_limit_exceeded.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = join_reader(stdout_reader);
+            let _ = join_reader(stderr_reader);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "host command output exceeded its configured limit",
+            ));
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = join_reader(stdout_reader);
+                let _ = join_reader(stderr_reader);
+                return Err(error);
             }
-            return Ok(CommandOutput {
-                status,
-                stdout: output.stdout,
-                stderr: output.stderr,
-            });
         }
 
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = join_reader(stdout_reader);
+            let _ = join_reader(stderr_reader);
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "host command exceeded its execution deadline",
@@ -73,13 +100,85 @@ pub fn run_os(
         }
 
         thread::sleep(Duration::from_millis(10));
-    }
+    };
+
+    let stdout = join_reader(stdout_reader)?;
+    let stderr = join_reader(stderr_reader)?;
+    Ok(CommandOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn spawn_bounded_reader<R>(
+    mut reader: R,
+    max_output_bytes: usize,
+    output_limit_exceeded: Arc<AtomicBool>,
+) -> JoinHandle<io::Result<Vec<u8>>>
+where
+    R: Read + Send + 'static,
+{
+    thread::spawn(move || {
+        let mut output = Vec::with_capacity(max_output_bytes.min(8 * 1024));
+        let mut buffer = [0_u8; 8 * 1024];
+        loop {
+            let remaining = max_output_bytes.saturating_sub(output.len());
+            let read_limit = remaining.saturating_add(1).min(buffer.len());
+            let read = reader.read(&mut buffer[..read_limit])?;
+            if read == 0 {
+                break;
+            }
+            if read > remaining {
+                output_limit_exceeded.store(true, Ordering::Release);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "host command output exceeded its configured limit",
+                ));
+            }
+            output.extend_from_slice(&buffer[..read]);
+        }
+        Ok(output)
+    })
+}
+
+fn join_reader(reader: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
+    reader
+        .join()
+        .map_err(|_| io::Error::other("host command output reader panicked"))?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn rejects_output_above_the_configured_limit_while_streaming() {
+        let error = run(
+            Path::new("/usr/bin/yes"),
+            &[],
+            Duration::from_secs(2),
+            128,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("output exceeded"));
+    }
+
+    #[test]
+    fn terminates_a_command_that_exceeds_its_deadline() {
+        let error = run(
+            Path::new("/usr/bin/sleep"),
+            &["2"],
+            Duration::from_millis(50),
+            128,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn runs_an_argument_vector_without_a_shell_and_bounds_output() {

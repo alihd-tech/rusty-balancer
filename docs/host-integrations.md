@@ -9,9 +9,9 @@ This document distinguishes provider code that exists in Rusty Balancer from int
 | Linux host identity | Kernel release, boot identity, namespace identity, cgroup membership | Observation only |
 | Linux capability evidence | procfs/sysfs evidence with available, unavailable, unknown and degraded states | No privileged probes |
 | Target revalidation | Host, network interface, process, cgroup and systemd unit identities | Unknown evidence fails closed |
-| systemd services | Observe existing unit state; enable/disable; start/stop; post-operation observation and rollback contract | Linux/systemd only; does not create or edit unit files |
-| systemd-managed processes | Transient unit launch; explicit non-root UID and optional GID; argv/environment/working directory; restart policy; stop/start; ownership fingerprint and rollback | Requires executable systemd-run and system manager; process configuration is immutable for one resource identity; inline environment values are not a secret store |
-| Command execution | Fixed executable plus argument vector, timeout, bounded output, no shell | Internal adapter primitive, not a public command capability |
+| systemd services | Observe existing .service units; enable/disable; start/stop; definition fingerprinting; manager-job settlement; verified rollback | Linux/systemd only; does not create or edit unit files |
+| systemd-managed processes | Target-scoped transient units; explicit non-root UID/GID; argv/environment/working directory; standard or hardened sandbox; optional memory, CPU and task limits; stop/start; ownership fingerprint and rollback | Requires executable systemd-run and system manager; process configuration is immutable for one resource identity; inline environment values are not a secret store |
+| Command execution | Fixed executable plus argument vector, timeout, streaming per-stream output bounds, no shell | Internal adapter primitive, not a public command capability |
 | Runtime admission | Typed handlers, host capability gate, target binding, principal/action authorization, operation journal | Standalone CLI uses ReadOnlyAuthorizer |
 
 ## systemd-managed process provider
@@ -21,7 +21,10 @@ The process provider creates a transient systemd service unit using a determinis
 - Launch requires an explicit non-root `run_as_uid`; `run_as_gid` is optional and root IDs are rejected.
 - Executable and arguments are passed as an argv vector, never as a shell command.
 - Working directory, environment and restart policy are mapped to a fixed set of systemd properties.
-- `systemd-run --collect` allows stopped transient units to be garbage-collected; a later start recreates them.
+- Every process receives a standard hardening baseline: NoNewPrivileges, private temporary storage, kernel tunable/module/cgroup protections, SUID/SGID restriction, locked personality and realtime restriction.
+- The optional hardened sandbox additionally enables read-only system and home trees, private devices, and clock/hostname protection. This profile may require application-specific write/device access planning.
+- Optional memory_max_bytes, cpu_quota_percent and tasks_max fields map to systemd cgroup resource controls. Values are validated before the command is constructed.
+- systemd-run --collect allows stopped transient units to be garbage-collected; a later start recreates them.
 - Existing unit configuration is immutable for that resource identity. Reconfiguration requires a new resource identity rather than silently replacing a process.
 - Failed or transitional units are reported unhealthy and require explicit recovery.
 
@@ -36,9 +39,9 @@ Mutation is limited to these typed transitions:
 - `enable` or `disable`
 - `start` or `stop`
 
-No caller-supplied systemctl subcommand, arbitrary option, unit-file path, shell string or executable is accepted. Commands run with a fixed executable path, a bounded deadline, bounded output, cleared environment and no shell.
+Only instantiated .service units are accepted. No caller-supplied systemctl subcommand, arbitrary option, unit-file path, shell string or executable is accepted. Commands run with a fixed executable path, a bounded deadline, streaming bounded output, cleared environment and no shell. If a command client times out, the provider waits for the systemd manager job to settle and re-observes the requested state. If job completion cannot be proven, subsequent mutation and rollback fail closed.
 
-The operation plan binds to the stable systemd unit identity. Invocation IDs are observed as evidence but are not used as the stable target because a legitimate start/stop changes the invocation. The Linux target revalidator confirms the unit remains loaded immediately before execution and verification.
+The operation plan binds to the stable systemd unit identity and a fingerprint of manager-reported definition metadata (fragment path, drop-ins, description, load state, transient status and daemon-reload state). Invocation IDs are observed separately because a legitimate start/stop changes the invocation. A pending NeedDaemonReload state blocks planning. The Linux target revalidator confirms both the unit and its captured definition identity before execution, verification and rollback. This metadata fingerprint is not a cryptographic digest of unit-file contents; direct unit-file integrity attestation remains outside this provider's boundary.
 
 The provider refuses to create unit files. Unit installation, editing, daemon-reload and removal require a separate scoped filesystem and service-definition lifecycle design.
 
