@@ -48,6 +48,13 @@ P0.7 adds a second admission boundary beyond host capability checks:
 
 The Linux adapter revalidates host boot and namespace identity, network-interface ifindex within the expected network namespace, process start time and namespace set (preventing PID-reuse confusion), cgroup path/device/inode, and systemd unit load state through the system manager. A systemd target with an invocation ID also requires that exact invocation to match. Service plans bind to the stable unit identity with invocation ID omitted because a legitimate start/stop changes the invocation.
 
+The Linux provider registry now includes two concrete systemd-backed integrations:
+
+- `SystemdServiceHandler` observes and reconciles the enabled/running state of existing service units.
+- `SystemdProcessHandler` creates transient process units with an explicit non-root UID, optional GID, argv-only launch, restart policy, ownership fingerprinting, and rollback. Process configuration is immutable for a resource identity; replacing it requires a new resource identity.
+
+Both providers remain subject to the runtime capability gate and caller-supplied authorization. The standalone CLI continues to use `ReadOnlyAuthorizer`.
+
 Target validation reduces stale-target and PID/interface-reuse risks but cannot eliminate the final time-of-check/time-of-use window between a userspace check and a kernel side effect. A future mutating handler must use the narrowest available kernel handle, hold appropriate resource locks, revalidate again at its syscall boundary, and treat any changed identity as a hard failure. A target descriptor is not itself a privilege grant.
 
 The Linux provider registry registers `SystemdServiceHandler` and `SystemdProcessHandler`. The service handler manages existing units; the process handler creates transient units with explicit non-root identity, optional group, working directory, environment, restart policy, and rollback. The standalone CLI still uses `ReadOnlyAuthorizer`, so Apply and Rollback remain denied. Unsupported or unknown target evidence never authorizes an operation.
