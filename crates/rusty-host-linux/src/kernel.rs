@@ -226,19 +226,19 @@ impl LinuxHost {
             Ok(_) => add(
                 "host.linux.process_manager.systemd_run",
                 CapabilityState::Unavailable,
-                &systemd_run_source,
+                "/usr/bin/systemd-run executable metadata",
                 Some("systemd-run is not an executable regular file".into()),
             ),
             Err(error) if error.kind() == io::ErrorKind::NotFound => add(
                 "host.linux.process_manager.systemd_run",
                 CapabilityState::Unavailable,
-                &systemd_run_source,
+                "/usr/bin/systemd-run executable metadata",
                 Some("systemd-run is not installed".into()),
             ),
             Err(error) => add(
                 "host.linux.process_manager.systemd_run",
                 CapabilityState::Unknown,
-                &systemd_run_source,
+                "/usr/bin/systemd-run executable metadata",
                 Some(format!("could not inspect systemd-run: {error}")),
             ),
         }
