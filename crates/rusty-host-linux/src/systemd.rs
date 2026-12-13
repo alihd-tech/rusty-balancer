@@ -13,7 +13,7 @@ use std::{
 };
 
 const SYSTEMD_CAPABILITY: &str = "host.linux.service_manager.systemd";
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_COMMAND_OUTPUT: usize = 8 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -91,6 +91,7 @@ impl SystemdCommandExecutor {
             "--no-pager",
             "--no-ask-password",
             action,
+            "--",
             unit,
         ])?;
         if output.status.success() {
@@ -115,6 +116,7 @@ impl SystemdExecutor for SystemdCommandExecutor {
             "--property=SubState",
             "--property=UnitFileState",
             "--property=InvocationID",
+            "--",
             unit,
         ])?;
         if !output.status.success() {
@@ -351,7 +353,11 @@ impl TypedResourceHandler for SystemdServiceHandler {
                 "observed systemd unit does not match the desired unit",
             ));
         }
-        let load_state = before.attributes.get("load_state").and_then(Value::as_str).unwrap_or_default();
+        let load_state = before
+            .attributes
+            .get("load_state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if desired.spec.state == ServiceState::Running && load_state == "masked" {
             return Err(HandlerError::new("masked systemd units cannot be started"));
         }
@@ -360,10 +366,17 @@ impl TypedResourceHandler for SystemdServiceHandler {
             .get("unit_file_state")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let was_enabled = before.attributes.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let was_enabled = before
+            .attributes
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if desired.spec.enabled
             && !was_enabled
-            && matches!(unit_file_state, "static" | "indirect" | "generated" | "transient" | "masked")
+            && matches!(
+                unit_file_state,
+                "static" | "indirect" | "generated" | "transient" | "masked"
+            )
         {
             return Err(HandlerError::new(format!(
                 "systemd unit cannot be enabled from unit-file state {unit_file_state}"
