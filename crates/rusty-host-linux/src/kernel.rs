@@ -27,7 +27,6 @@ pub struct LinuxHost {
     sys_root: PathBuf,
     run_root: PathBuf,
     systemctl_path: PathBuf,
-    systemd_run_path: PathBuf,
 }
 
 impl Default for LinuxHost {
@@ -49,19 +48,12 @@ impl LinuxHost {
             sys_root,
             run_root,
             systemctl_path: PathBuf::from("/usr/bin/systemctl"),
-            systemd_run_path: PathBuf::from("/usr/bin/systemd-run"),
         }
     }
 
     /// Override the system manager executable for controlled tests and non-standard layouts.
     pub fn with_systemctl_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.systemctl_path = path.into();
-        self
-    }
-
-    /// Override the systemd-run executable used for process capability evidence.
-    pub fn with_systemd_run_path(mut self, path: impl Into<PathBuf>) -> Self {
-        self.systemd_run_path = path.into();
         self
     }
 
@@ -221,13 +213,13 @@ impl LinuxHost {
             ),
         );
 
-        let systemd_run_source = self.systemd_run_path.display().to_string();
-        match std::fs::metadata(&self.systemd_run_path) {
+        let systemd_run_path = Path::new("/usr/bin/systemd-run");
+        match std::fs::metadata(systemd_run_path) {
             Ok(metadata) if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 => {
                 add(
                     "host.linux.process_manager.systemd_run",
                     CapabilityState::Available,
-                    &systemd_run_source,
+                    "/usr/bin/systemd-run executable metadata",
                     Some("systemd-run is executable for transient process units".into()),
                 );
             }
