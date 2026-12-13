@@ -72,8 +72,7 @@ impl LinuxHost {
             4096,
         )?;
         if !output.status.success() {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
+            return Err(io::Error::other(
                 "systemctl could not inspect the requested unit",
             ));
         }
