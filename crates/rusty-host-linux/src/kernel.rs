@@ -26,6 +26,7 @@ pub struct LinuxHost {
     proc_root: PathBuf,
     sys_root: PathBuf,
     run_root: PathBuf,
+    systemctl_path: PathBuf,
 }
 
 impl Default for LinuxHost {
@@ -46,7 +47,56 @@ impl LinuxHost {
             proc_root,
             sys_root,
             run_root,
+            systemctl_path: PathBuf::from("/usr/bin/systemctl"),
         }
+    }
+
+    /// Override the system manager executable for controlled tests and non-standard layouts.
+    pub fn with_systemctl_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.systemctl_path = path.into();
+        self
+    }
+
+    fn inspect_systemd_unit(&self, unit: &str) -> Result<(String, Option<String>), io::Error> {
+        let output = crate::command::run(
+            &self.systemctl_path,
+            &[
+                "--system",
+                "--no-pager",
+                "show",
+                "--property=LoadState",
+                "--property=InvocationID",
+                unit,
+            ],
+            std::time::Duration::from_secs(3),
+            4096,
+        )?;
+        if !output.status.success() {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "systemctl could not inspect the requested unit",
+            ));
+        }
+        let text = String::from_utf8(output.stdout).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "systemctl returned non-UTF-8 output")
+        })?;
+        let mut load_state = None;
+        let mut invocation_id = None;
+        for line in text.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                match key {
+                    "LoadState" => load_state = Some(value.to_owned()),
+                    "InvocationID" => {
+                        invocation_id = (!value.is_empty()).then(|| value.to_owned())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let load_state = load_state.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "systemctl omitted LoadState")
+        })?;
+        Ok((load_state, invocation_id))
     }
 
     fn inspect_cgroup_target(&self, path: &str) -> Result<std::fs::Metadata, io::Error> {
@@ -535,10 +585,30 @@ impl HostInspector for LinuxHost {
                     Err(error) => unknown(format!("could not inspect target cgroup: {error}")),
                 }
             }
-            TargetScope::SystemdUnit { .. } => unknown(
-                "systemd unit invocation identity requires an authoritative service-manager adapter"
-                    .into(),
-            ),
+            TargetScope::SystemdUnit {
+                unit,
+                invocation_id,
+            } => match self.inspect_systemd_unit(unit) {
+                Ok((load_state, _)) if load_state == "not-found" => {
+                    mismatch("systemd unit no longer exists".into())
+                }
+                Ok((load_state, _)) if !matches!(load_state.as_str(), "loaded" | "masked") => {
+                    unknown(format!("systemd unit has unsupported load state {load_state}"))
+                }
+                Ok((_, actual_invocation))
+                    if invocation_id
+                        .as_ref()
+                        .is_some_and(|expected| actual_invocation.as_ref() != Some(expected)) =>
+                {
+                    mismatch("systemd unit invocation identity changed".into())
+                }
+                Ok(_) => TargetValidation::verified(
+                    target,
+                    &current,
+                    "systemd manager confirms the target unit is loaded",
+                ),
+                Err(error) => unknown(format!("could not inspect systemd unit identity: {error}")),
+            },
         }
     }
 }
@@ -797,6 +867,50 @@ mod tests {
         assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
         assert!(result.detail.contains("cgroup identity changed"));
 
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidates_systemd_unit_against_authoritative_manager_state() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, host) = execution_fixture("systemd-loaded");
+        let systemctl = root.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            "#!/bin/sh\\nprintf 'LoadState=loaded\\\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\\\n'\\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let host = host.with_systemctl_path(&systemctl);
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Service,
+            rusty_runtime::model::ResourceId("service:web".into()),
+            "systemd:nginx.service",
+            TargetScope::SystemdUnit {
+                unit: "nginx.service".into(),
+                invocation_id: None,
+            },
+        );
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+
+        let stale = TargetIdentity::new(
+            target.resource_kind,
+            target.resource_id.clone(),
+            target.locator.clone(),
+            TargetScope::SystemdUnit {
+                unit: "nginx.service".into(),
+                invocation_id: Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into()),
+            },
+        );
+        assert_eq!(
+            host.revalidate_target(&stale, &context).state,
+            rusty_runtime::TargetValidationState::Mismatch
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

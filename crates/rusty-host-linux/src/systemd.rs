@@ -1,0 +1,617 @@
+use crate::command;
+use rusty_runtime::{
+    fingerprint, ExecutionPlan, HandlerError, HandlerFuture, ObservedResource, ResourceHandlerCapabilities,
+    ResourceId, ResourceKind, ResourceSpecType, ServiceSpec, ServiceState, TargetIdentity,
+    TargetScope, TypedDesiredResource, TypedResourceHandler,
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+const SYSTEMD_CAPABILITY: &str = "host.linux.service_manager.systemd";
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_COMMAND_OUTPUT: usize = 8 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SystemdUnitState {
+    pub load_state: String,
+    pub active_state: String,
+    pub sub_state: String,
+    pub unit_file_state: String,
+    pub invocation_id: Option<String>,
+}
+
+impl SystemdUnitState {
+    fn enabled(&self) -> bool {
+        matches!(
+            self.unit_file_state.as_str(),
+            "enabled" | "enabled-runtime" | "linked" | "linked-runtime" | "alias" | "alias-runtime"
+        )
+    }
+
+    fn service_state(&self) -> Result<ServiceState, HandlerError> {
+        match self.active_state.as_str() {
+            "active" => Ok(ServiceState::Running),
+            "inactive" | "failed" => Ok(ServiceState::Stopped),
+            other => Err(HandlerError::new(format!(
+                "systemd unit is in a transitional or unsupported state: {other}"
+            ))),
+        }
+    }
+}
+
+/// Narrow service-manager contract. Implementations receive unit names and
+/// typed state changes only; arbitrary systemctl arguments are never exposed.
+pub trait SystemdExecutor: Send + Sync {
+    fn inspect(&self, unit: &str) -> Result<Option<SystemdUnitState>, HandlerError>;
+    fn set_enabled(&self, unit: &str, enabled: bool) -> Result<(), HandlerError>;
+    fn set_running(&self, unit: &str, running: bool) -> Result<(), HandlerError>;
+}
+
+#[derive(Clone, Debug)]
+pub struct SystemdCommandExecutor {
+    systemctl_path: PathBuf,
+    timeout: Duration,
+}
+
+impl Default for SystemdCommandExecutor {
+    fn default() -> Self {
+        Self {
+            systemctl_path: PathBuf::from("/usr/bin/systemctl"),
+            timeout: COMMAND_TIMEOUT,
+        }
+    }
+}
+
+impl SystemdCommandExecutor {
+    pub fn with_path(path: impl Into<PathBuf>) -> Self {
+        Self {
+            systemctl_path: path.into(),
+            timeout: COMMAND_TIMEOUT,
+        }
+    }
+
+    fn invoke(&self, args: &[&str]) -> Result<command::CommandOutput, HandlerError> {
+        command::run(
+            &self.systemctl_path,
+            args,
+            self.timeout,
+            MAX_COMMAND_OUTPUT,
+        )
+        .map_err(|error| HandlerError::new(format!("systemctl execution failed: {error}")))
+    }
+
+    fn action(&self, action: &str, unit: &str) -> Result<(), HandlerError> {
+        let output = self.invoke(&[
+            "--system",
+            "--no-pager",
+            "--no-ask-password",
+            action,
+            unit,
+        ])?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(HandlerError::new(format!(
+                "systemctl {action} failed for {unit}: {}",
+                bounded_stderr(&output.stderr)
+            )))
+        }
+    }
+}
+
+impl SystemdExecutor for SystemdCommandExecutor {
+    fn inspect(&self, unit: &str) -> Result<Option<SystemdUnitState>, HandlerError> {
+        let output = self.invoke(&[
+            "--system",
+            "--no-pager",
+            "show",
+            "--property=LoadState",
+            "--property=ActiveState",
+            "--property=SubState",
+            "--property=UnitFileState",
+            "--property=InvocationID",
+            unit,
+        ])?;
+        if !output.status.success() {
+            return Err(HandlerError::new(format!(
+                "systemd inspection failed for {unit}: {}",
+                bounded_stderr(&output.stderr)
+            )));
+        }
+
+        let text = String::from_utf8(output.stdout)
+            .map_err(|_| HandlerError::new("systemd returned non-UTF-8 unit properties"))?;
+        let mut properties = BTreeMap::new();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if properties.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(HandlerError::new(
+                    "systemd returned duplicate unit properties",
+                ));
+            }
+        }
+
+        let load_state = required_property(&properties, "LoadState")?;
+        if load_state == "not-found" {
+            return Ok(None);
+        }
+        if !matches!(load_state.as_str(), "loaded" | "masked") {
+            return Err(HandlerError::new(format!(
+                "systemd unit {unit} has unsupported load state {load_state}"
+            )));
+        }
+
+        let invocation_id = properties
+            .get("InvocationID")
+            .filter(|value| !value.is_empty())
+            .cloned();
+        Ok(Some(SystemdUnitState {
+            load_state,
+            active_state: required_property(&properties, "ActiveState")?,
+            sub_state: properties.get("SubState").cloned().unwrap_or_default(),
+            unit_file_state: properties
+                .get("UnitFileState")
+                .cloned()
+                .unwrap_or_default(),
+            invocation_id,
+        }))
+    }
+
+    fn set_enabled(&self, unit: &str, enabled: bool) -> Result<(), HandlerError> {
+        self.action(if enabled { "enable" } else { "disable" }, unit)
+    }
+
+    fn set_running(&self, unit: &str, running: bool) -> Result<(), HandlerError> {
+        self.action(if running { "start" } else { "stop" }, unit)
+    }
+}
+
+pub struct SystemdServiceHandler {
+    executor: Arc<dyn SystemdExecutor>,
+}
+
+impl Default for SystemdServiceHandler {
+    fn default() -> Self {
+        Self::new(Arc::new(SystemdCommandExecutor::default()))
+    }
+}
+
+impl SystemdServiceHandler {
+    pub fn new(executor: Arc<dyn SystemdExecutor>) -> Self {
+        Self { executor }
+    }
+
+    fn ensure_target(
+        desired: &TypedDesiredResource<ServiceSpec>,
+        context: &rusty_runtime::handler::OperationContext,
+    ) -> Result<(), HandlerError> {
+        let Some(target) = context.target.as_ref() else {
+            return Err(HandlerError::new(
+                "systemd service operation requires a target-scoped identity",
+            ));
+        };
+        target
+            .validate()
+            .map_err(|error| HandlerError::new(format!("invalid service target: {error}")))?;
+        if target.resource_kind != ResourceKind::Service
+            || target.resource_id != desired.id
+            || context.resource_id != desired.id
+        {
+            return Err(HandlerError::new(
+                "systemd service target does not match the desired resource",
+            ));
+        }
+        match &target.scope {
+            TargetScope::SystemdUnit { unit, .. } if unit == &desired.spec.unit => Ok(()),
+            _ => Err(HandlerError::new(
+                "systemd service target does not identify the requested unit",
+            )),
+        }
+    }
+
+    fn observed(
+        desired: &TypedDesiredResource<ServiceSpec>,
+        state: SystemdUnitState,
+    ) -> Result<ObservedResource, HandlerError> {
+        let enabled = state.enabled();
+        let service_state = state.service_state()?;
+        let actual = ServiceSpec {
+            unit: desired.spec.unit.clone(),
+            enabled,
+            state: service_state,
+        };
+        let spec = serde_json::to_value(&actual)
+            .map_err(|error| HandlerError::new(format!("encode observed service state: {error}")))?;
+        let mut attributes = BTreeMap::new();
+        attributes.insert("unit".into(), Value::String(desired.spec.unit.clone()));
+        attributes.insert("enabled".into(), Value::Bool(enabled));
+        attributes.insert(
+            "state".into(),
+            Value::String(match service_state {
+                ServiceState::Running => "running",
+                ServiceState::Stopped => "stopped",
+            }
+            .into()),
+        );
+        attributes.insert("load_state".into(), Value::String(state.load_state));
+        attributes.insert("active_state".into(), Value::String(state.active_state));
+        attributes.insert("sub_state".into(), Value::String(state.sub_state));
+        attributes.insert(
+            "unit_file_state".into(),
+            Value::String(state.unit_file_state),
+        );
+        attributes.insert(
+            "invocation_id".into(),
+            state
+                .invocation_id
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+        Ok(ObservedResource {
+            id: desired.id.clone(),
+            kind: ResourceKind::Service,
+            fingerprint: fingerprint(&spec),
+            healthy: true,
+            attributes,
+        })
+    }
+
+    fn previous_state(
+        before: &ObservedResource,
+    ) -> Result<(bool, bool), HandlerError> {
+        let enabled = before
+            .attributes
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| HandlerError::new("previous service state has no enabled value"))?;
+        let running = match before.attributes.get("state").and_then(Value::as_str) {
+            Some("running") => true,
+            Some("stopped") => false,
+            _ => return Err(HandlerError::new("previous service state is invalid")),
+        };
+        Ok((enabled, running))
+    }
+
+    async fn execute_change(
+        executor: Arc<dyn SystemdExecutor>,
+        unit: String,
+        enabled: bool,
+        running: bool,
+    ) -> Result<(), HandlerError> {
+        tokio::task::spawn_blocking(move || {
+            executor.set_enabled(&unit, enabled)?;
+            executor.set_running(&unit, running)
+        })
+        .await
+        .map_err(|error| HandlerError::new(format!("systemd task failed: {error}")))?
+    }
+}
+
+impl TypedResourceHandler for SystemdServiceHandler {
+    type Spec = ServiceSpec;
+
+    fn capabilities(&self) -> ResourceHandlerCapabilities {
+        ResourceHandlerCapabilities {
+            kind: ResourceKind::Service,
+            schema_version: ServiceSpec::SCHEMA_VERSION,
+            can_observe: true,
+            can_apply: true,
+            can_rollback: true,
+            supported_platforms: vec!["linux".into()],
+            required_host_capabilities: vec![SYSTEMD_CAPABILITY.into()],
+        }
+    }
+
+    fn observe<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        _context: &'a rusty_runtime::handler::OperationContext,
+    ) -> HandlerFuture<'a, Option<ObservedResource>> {
+        let executor = Arc::clone(&self.executor);
+        Box::pin(async move {
+            let unit = desired.spec.unit.clone();
+            let state = tokio::task::spawn_blocking(move || executor.inspect(&unit))
+                .await
+                .map_err(|error| HandlerError::new(format!("systemd inspection task failed: {error}")))??;
+            state
+                .map(|state| Self::observed(desired, state))
+                .transpose()
+        })
+    }
+
+    fn plan(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        before: Option<&ObservedResource>,
+    ) -> Result<ExecutionPlan, HandlerError> {
+        let before = before.ok_or_else(|| {
+            HandlerError::new(
+                "systemd service units must already exist; this provider does not create unit files",
+            )
+        })?;
+        if before.id != desired.id || before.kind != ResourceKind::Service {
+            return Err(HandlerError::new(
+                "observed service identity does not match the desired resource",
+            ));
+        }
+        if before
+            .attributes
+            .get("unit")
+            .and_then(Value::as_str)
+            != Some(desired.spec.unit.as_str())
+        {
+            return Err(HandlerError::new(
+                "observed systemd unit does not match the desired unit",
+            ));
+        }
+
+        let target = TargetIdentity::new(
+            ResourceKind::Service,
+            desired.id.clone(),
+            format!("systemd:{}", desired.spec.unit),
+            TargetScope::SystemdUnit {
+                unit: desired.spec.unit.clone(),
+                // The unit is the stable service target. Invocation identity is
+                // observed separately because start/stop legitimately changes it.
+                invocation_id: None,
+            },
+        );
+        Ok(ExecutionPlan {
+            summary: format!("reconcile systemd unit {}", desired.spec.unit),
+            reversible: true,
+            required_host_capabilities: vec![SYSTEMD_CAPABILITY.into()],
+            target,
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        _plan: &'a ExecutionPlan,
+        before: Option<&'a ObservedResource>,
+        context: &'a rusty_runtime::handler::OperationContext,
+    ) -> HandlerFuture<'a, ()> {
+        Box::pin(async move {
+            Self::ensure_target(desired, context)?;
+            let before = before.ok_or_else(|| {
+                HandlerError::new("systemd service apply requires a captured pre-change state")
+            })?;
+            let (was_enabled, was_running) = Self::previous_state(before)?;
+            let unit = desired.spec.unit.clone();
+            let executor = Arc::clone(&self.executor);
+            let enabled = desired.spec.enabled;
+            let running = desired.spec.state == ServiceState::Running;
+            tokio::task::spawn_blocking(move || {
+                if was_enabled != enabled {
+                    executor.set_enabled(&unit, enabled)?;
+                }
+                if was_running != running {
+                    executor.set_running(&unit, running)?;
+                }
+                Ok::<(), HandlerError>(())
+            })
+            .await
+            .map_err(|error| HandlerError::new(format!("systemd apply task failed: {error}")))??;
+            Ok(())
+        })
+    }
+
+    fn rollback<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        before: Option<&'a ObservedResource>,
+        context: &'a rusty_runtime::handler::OperationContext,
+    ) -> HandlerFuture<'a, ()> {
+        Box::pin(async move {
+            Self::ensure_target(desired, context)?;
+            let before = before.ok_or_else(|| {
+                HandlerError::new("systemd rollback requires a captured pre-change state")
+            })?;
+            let (enabled, running) = Self::previous_state(before)?;
+            Self::execute_change(
+                Arc::clone(&self.executor),
+                desired.spec.unit.clone(),
+                enabled,
+                running,
+            )
+            .await
+        })
+    }
+}
+
+fn required_property(
+    properties: &BTreeMap<String, String>,
+    key: &str,
+) -> Result<String, HandlerError> {
+    properties
+        .get(key)
+        .cloned()
+        .ok_or_else(|| HandlerError::new(format!("systemd omitted required {key} property")))
+}
+
+fn bounded_stderr(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(&stderr[..stderr.len().min(512)])
+        .replace(['\r', '\n'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_runtime::{ExecutionPrincipal, OperationAction};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FakeSystemd {
+        units: Mutex<BTreeMap<String, SystemdUnitState>>,
+        actions: Mutex<Vec<String>>,
+    }
+
+    impl SystemdExecutor for FakeSystemd {
+        fn inspect(&self, unit: &str) -> Result<Option<SystemdUnitState>, HandlerError> {
+            Ok(self.units.lock().unwrap().get(unit).cloned())
+        }
+
+        fn set_enabled(&self, unit: &str, enabled: bool) -> Result<(), HandlerError> {
+            self.actions
+                .lock()
+                .unwrap()
+                .push(format!("{}:{unit}", if enabled { "enable" } else { "disable" }));
+            if let Some(state) = self.units.lock().unwrap().get_mut(unit) {
+                state.unit_file_state = if enabled { "enabled" } else { "disabled" }.into();
+            }
+            Ok(())
+        }
+
+        fn set_running(&self, unit: &str, running: bool) -> Result<(), HandlerError> {
+            self.actions
+                .lock()
+                .unwrap()
+                .push(format!("{}:{unit}", if running { "start" } else { "stop" }));
+            if let Some(state) = self.units.lock().unwrap().get_mut(unit) {
+                state.active_state = if running { "active" } else { "inactive" }.into();
+                state.sub_state = if running { "running" } else { "dead" }.into();
+            }
+            Ok(())
+        }
+    }
+
+    fn desired(state: ServiceState, enabled: bool) -> TypedDesiredResource<ServiceSpec> {
+        TypedDesiredResource {
+            id: ResourceId("service:nginx".into()),
+            revision: 1,
+            spec: ServiceSpec {
+                unit: "nginx.service".into(),
+                enabled,
+                state,
+            },
+        }
+    }
+
+    fn observed(
+        desired: &TypedDesiredResource<ServiceSpec>,
+        state: ServiceState,
+        enabled: bool,
+    ) -> ObservedResource {
+        let mut attributes = BTreeMap::new();
+        attributes.insert("unit".into(), Value::String(desired.spec.unit.clone()));
+        attributes.insert("enabled".into(), Value::Bool(enabled));
+        attributes.insert(
+            "state".into(),
+            Value::String(if state == ServiceState::Running { "running" } else { "stopped" }.into()),
+        );
+        ObservedResource {
+            id: desired.id.clone(),
+            kind: ResourceKind::Service,
+            fingerprint: "before".into(),
+            healthy: true,
+            attributes,
+        }
+    }
+
+    fn context(desired: &TypedDesiredResource<ServiceSpec>) -> rusty_runtime::handler::OperationContext {
+        let target = TargetIdentity::new(
+            ResourceKind::Service,
+            desired.id.clone(),
+            format!("systemd:{}", desired.spec.unit),
+            TargetScope::SystemdUnit {
+                unit: desired.spec.unit.clone(),
+                invocation_id: None,
+            },
+        );
+        rusty_runtime::handler::OperationContext {
+            operation_id: "operation-1".into(),
+            idempotency_key: "operation-1:apply".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: Some(target),
+        }
+    }
+
+    fn fake() -> Arc<FakeSystemd> {
+        let fake = Arc::new(FakeSystemd::default());
+        fake.units.lock().unwrap().insert(
+            "nginx.service".into(),
+            SystemdUnitState {
+                load_state: "loaded".into(),
+                active_state: "inactive".into(),
+                sub_state: "dead".into(),
+                unit_file_state: "disabled".into(),
+                invocation_id: None,
+            },
+        );
+        fake
+    }
+
+    #[tokio::test]
+    async fn observes_service_state_without_exposing_arbitrary_commands() {
+        let fake = fake();
+        let handler = SystemdServiceHandler::new(fake.clone());
+        let desired = desired(ServiceState::Running, true);
+        let context = context(&desired);
+        let result = handler.observe(&desired, &context).await.unwrap().unwrap();
+
+        assert_eq!(result.kind, ResourceKind::Service);
+        assert_eq!(result.attributes["state"], "stopped");
+        assert_eq!(result.attributes["enabled"], false);
+        assert!(result.healthy);
+    }
+
+    #[tokio::test]
+    async fn applies_only_typed_enable_and_start_changes() {
+        let fake = fake();
+        let handler = SystemdServiceHandler::new(fake.clone());
+        let desired = desired(ServiceState::Running, true);
+        let before = observed(&desired, ServiceState::Stopped, false);
+        let plan = handler.plan(&desired, Some(&before)).unwrap();
+        let context = context(&desired);
+
+        handler.apply(&desired, &plan, Some(&before), &context).await.unwrap();
+
+        assert_eq!(
+            *fake.actions.lock().unwrap(),
+            vec!["enable:nginx.service", "start:nginx.service"]
+        );
+    }
+
+    #[tokio::test]
+    async fn rollback_restores_previous_enabled_and_running_state() {
+        let fake = fake();
+        let handler = SystemdServiceHandler::new(fake.clone());
+        let desired = desired(ServiceState::Running, true);
+        let before = observed(&desired, ServiceState::Stopped, false);
+        let context = context(&desired);
+
+        handler.rollback(&desired, Some(&before), &context).await.unwrap();
+
+        assert_eq!(
+            *fake.actions.lock().unwrap(),
+            vec!["disable:nginx.service", "stop:nginx.service"]
+        );
+    }
+
+    #[test]
+    fn plan_binds_service_operations_to_the_exact_systemd_unit() {
+        let handler = SystemdServiceHandler::default();
+        let desired = desired(ServiceState::Running, true);
+        let before = observed(&desired, ServiceState::Stopped, false);
+        let plan = handler.plan(&desired, Some(&before)).unwrap();
+
+        assert_eq!(plan.target.locator, "systemd:nginx.service");
+        assert!(matches!(
+            plan.target.scope,
+            TargetScope::SystemdUnit { ref unit, invocation_id: None } if unit == "nginx.service"
+        ));
+        assert!(plan.reversible);
+    }
+}

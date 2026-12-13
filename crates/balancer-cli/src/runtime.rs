@@ -1,9 +1,9 @@
-use rusty_runtime::ResourceHandlerRegistry;
+use rusty_runtime::{ResourceHandlerRegistry, ResourceKind};
 
-/// The standalone binary deliberately ships with no host-mutating handlers.
-/// Platform adapters can register reviewed, typed handlers explicitly.
+/// Compose the reviewed Linux host providers. The standalone binary still uses
+/// ReadOnlyAuthorizer, so provider capability never implies mutation authority.
 pub fn registry() -> ResourceHandlerRegistry {
-    ResourceHandlerRegistry::default()
+    rusty_host_linux::registry().expect("built-in Linux provider registry must be valid")
 }
 
 #[cfg(test)]
@@ -11,9 +11,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn production_registry_has_no_implicit_host_mutation_handlers() {
+    fn production_registry_exposes_only_the_reviewed_systemd_provider() {
         let registry = registry();
-        assert!(registry.is_empty());
-        assert_eq!(registry.len(), 0);
+        assert_eq!(registry.len(), 1);
+        assert!(registry.contains(ResourceKind::Service));
+        let capabilities = registry.capabilities();
+        assert_eq!(capabilities.len(), 1);
+        assert!(capabilities[0].can_observe);
+        assert!(capabilities[0].can_apply);
+        assert!(capabilities[0].can_rollback);
     }
 }
