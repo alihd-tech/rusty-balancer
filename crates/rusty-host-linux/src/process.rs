@@ -594,9 +594,14 @@ mod tests {
         handler.apply(&stopped, &plan, Some(&before), &context).await.unwrap();
         handler.rollback(&stopped, Some(&before), &context).await.unwrap();
 
+        let actions = executor.actions.lock().unwrap().clone();
         assert_eq!(
-            executor.actions.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(),
-            vec![format!("launch:{unit}").as_str(), format!("stop:{unit}").as_str(), format!("start:{unit}").as_str()]
+            actions,
+            vec![
+                format!("launch:{unit}"),
+                format!("stop:{unit}"),
+                format!("start:{unit}"),
+            ]
         );
     }
 
