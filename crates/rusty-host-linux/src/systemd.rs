@@ -1,7 +1,7 @@
 use crate::command;
 use rusty_runtime::{
     fingerprint, ExecutionPlan, HandlerError, HandlerFuture, ObservedResource,
-    ProcessSpec, ProcessState, ResourceHandlerCapabilities, ResourceKind, ResourceSpecType,
+    ProcessSpec, ResourceHandlerCapabilities, ResourceKind, ResourceSpecType,
     RestartPolicy, ServiceSpec, ServiceState, TargetIdentity, TargetScope,
     TypedDesiredResource, TypedResourceHandler,
 };
@@ -239,7 +239,7 @@ impl SystemdProcessExecutor for SystemdCommandExecutor {
         }
         args.push(OsString::from("--"));
         args.push(spec.executable.as_os_str().to_os_string());
-        args.extend(spec.args.iter().map(OsString::from));
+        args.extend(spec.args.iter().map(|arg| OsString::from(arg.as_str())));
 
         let output = command::run_os(
             &self.systemd_run_path,
