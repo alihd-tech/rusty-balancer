@@ -151,7 +151,6 @@ fn join_reader(reader: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
     fn rejects_output_above_the_configured_limit_while_streaming() {
@@ -176,22 +175,9 @@ mod tests {
 
     #[test]
     fn runs_an_argument_vector_without_a_shell_and_bounds_output() {
-        let root = std::env::temp_dir().join(format!(
-            "rusty-command-runner-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        let executable = root.join("echo-args");
-        fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$1\"\n").unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-
         let output = run(
-            &executable,
-            &["value with spaces; not shell syntax"],
+            Path::new("/usr/bin/printf"),
+            &["%s\\n", "value with spaces; not shell syntax"],
             Duration::from_secs(2),
             1024,
         )
@@ -202,6 +188,5 @@ mod tests {
             String::from_utf8(output.stdout).unwrap().trim(),
             "value with spaces; not shell syntax"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

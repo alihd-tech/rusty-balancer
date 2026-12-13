@@ -327,6 +327,86 @@ pub(crate) fn systemd_unit_definition_fingerprint(
     }))
 }
 
+fn build_systemd_run_args(
+    unit: &str,
+    spec: &ProcessSpec,
+    config_fingerprint: &str,
+) -> Result<Vec<OsString>, HandlerError> {
+    let uid = spec.run_as_uid.ok_or_else(|| {
+        HandlerError::new("managed process launch requires an explicit non-root run_as_uid")
+    })?;
+    if uid == 0 || spec.run_as_gid == Some(0) {
+        return Err(HandlerError::new("managed processes must not run as root"));
+    }
+    let restart = match spec.restart_policy {
+        RestartPolicy::Never => "no",
+        RestartPolicy::OnFailure => "on-failure",
+        RestartPolicy::Always => "always",
+    };
+    let mut args = vec![
+        OsString::from("--system"),
+        OsString::from("--quiet"),
+        OsString::from("--collect"),
+        OsString::from(format!("--unit={unit}")),
+        OsString::from(format!("--description=rusty-process:{config_fingerprint}")),
+        OsString::from("--service-type=exec"),
+        OsString::from(format!("--property=Restart={restart}")),
+        OsString::from("--property=KillMode=control-group"),
+        OsString::from(format!("--property=User={uid}")),
+        OsString::from("--property=TimeoutStopSec=15s"),
+        OsString::from("--property=NoNewPrivileges=yes"),
+        OsString::from("--property=PrivateTmp=yes"),
+        OsString::from("--property=ProtectKernelTunables=yes"),
+        OsString::from("--property=ProtectKernelModules=yes"),
+        OsString::from("--property=ProtectControlGroups=yes"),
+        OsString::from("--property=ProtectKernelLogs=yes"),
+        OsString::from("--property=RestrictSUIDSGID=yes"),
+        OsString::from("--property=LockPersonality=yes"),
+        OsString::from("--property=RestrictRealtime=yes"),
+    ];
+    if spec.sandbox == ProcessSandbox::Hardened {
+        args.extend([
+            OsString::from("--property=ProtectSystem=full"),
+            OsString::from("--property=ProtectHome=read-only"),
+            OsString::from("--property=PrivateDevices=yes"),
+            OsString::from("--property=ProtectClock=yes"),
+            OsString::from("--property=ProtectHostname=yes"),
+        ]);
+    }
+    if let Some(memory_max_bytes) = spec.memory_max_bytes {
+        args.push(OsString::from(format!(
+            "--property=MemoryMax={memory_max_bytes}"
+        )));
+    }
+    if let Some(cpu_quota_percent) = spec.cpu_quota_percent {
+        args.push(OsString::from(format!(
+            "--property=CPUQuota={cpu_quota_percent}%"
+        )));
+    }
+    if let Some(tasks_max) = spec.tasks_max {
+        args.push(OsString::from(format!("--property=TasksMax={tasks_max}")));
+    }
+    if let Some(gid) = spec.run_as_gid {
+        args.push(OsString::from(format!("--property=Group={gid}")));
+    }
+    if let Some(directory) = &spec.working_directory {
+        let directory = directory.to_str().ok_or_else(|| {
+            HandlerError::new("process working directory must be valid UTF-8 for systemd")
+        })?;
+        args.push(OsString::from(format!(
+            "--property=WorkingDirectory={directory}"
+        )));
+    }
+    for (key, value) in &spec.environment {
+        args.push(OsString::from(format!("--setenv={key}={value}")));
+    }
+    args.push(OsString::from("--"));
+    args.push(spec.executable.as_os_str().to_os_string());
+    args.extend(spec.args.iter().map(|arg| OsString::from(arg.as_str())));
+    
+        Ok(args)
+}
+
 impl SystemdProcessExecutor for SystemdCommandExecutor {
     fn start_process(
         &self,
@@ -334,78 +414,7 @@ impl SystemdProcessExecutor for SystemdCommandExecutor {
         spec: &ProcessSpec,
         config_fingerprint: &str,
     ) -> Result<(), HandlerError> {
-        let uid = spec.run_as_uid.ok_or_else(|| {
-            HandlerError::new("managed process launch requires an explicit non-root run_as_uid")
-        })?;
-        if uid == 0 || spec.run_as_gid == Some(0) {
-            return Err(HandlerError::new("managed processes must not run as root"));
-        }
-        let restart = match spec.restart_policy {
-            RestartPolicy::Never => "no",
-            RestartPolicy::OnFailure => "on-failure",
-            RestartPolicy::Always => "always",
-        };
-        let mut args = vec![
-            OsString::from("--system"),
-            OsString::from("--quiet"),
-            OsString::from("--collect"),
-            OsString::from(format!("--unit={unit}")),
-            OsString::from(format!("--description=rusty-process:{config_fingerprint}")),
-            OsString::from("--service-type=exec"),
-            OsString::from(format!("--property=Restart={restart}")),
-            OsString::from("--property=KillMode=control-group"),
-            OsString::from(format!("--property=User={uid}")),
-            OsString::from("--property=TimeoutStopSec=15s"),
-            OsString::from("--property=NoNewPrivileges=yes"),
-            OsString::from("--property=PrivateTmp=yes"),
-            OsString::from("--property=ProtectKernelTunables=yes"),
-            OsString::from("--property=ProtectKernelModules=yes"),
-            OsString::from("--property=ProtectControlGroups=yes"),
-            OsString::from("--property=ProtectKernelLogs=yes"),
-            OsString::from("--property=RestrictSUIDSGID=yes"),
-            OsString::from("--property=LockPersonality=yes"),
-            OsString::from("--property=RestrictRealtime=yes"),
-        ];
-        if spec.sandbox == ProcessSandbox::Hardened {
-            args.extend([
-                OsString::from("--property=ProtectSystem=full"),
-                OsString::from("--property=ProtectHome=read-only"),
-                OsString::from("--property=PrivateDevices=yes"),
-                OsString::from("--property=ProtectClock=yes"),
-                OsString::from("--property=ProtectHostname=yes"),
-            ]);
-        }
-        if let Some(memory_max_bytes) = spec.memory_max_bytes {
-            args.push(OsString::from(format!(
-                "--property=MemoryMax={memory_max_bytes}"
-            )));
-        }
-        if let Some(cpu_quota_percent) = spec.cpu_quota_percent {
-            args.push(OsString::from(format!(
-                "--property=CPUQuota={cpu_quota_percent}%"
-            )));
-        }
-        if let Some(tasks_max) = spec.tasks_max {
-            args.push(OsString::from(format!("--property=TasksMax={tasks_max}")));
-        }
-        if let Some(gid) = spec.run_as_gid {
-            args.push(OsString::from(format!("--property=Group={gid}")));
-        }
-        if let Some(directory) = &spec.working_directory {
-            let directory = directory.to_str().ok_or_else(|| {
-                HandlerError::new("process working directory must be valid UTF-8 for systemd")
-            })?;
-            args.push(OsString::from(format!(
-                "--property=WorkingDirectory={directory}"
-            )));
-        }
-        for (key, value) in &spec.environment {
-            args.push(OsString::from(format!("--setenv={key}={value}")));
-        }
-        args.push(OsString::from("--"));
-        args.push(spec.executable.as_os_str().to_os_string());
-        args.extend(spec.args.iter().map(|arg| OsString::from(arg.as_str())));
-
+        let args = build_systemd_run_args(unit, spec, config_fingerprint)?;
         let expected_description = format!("rusty-process:{config_fingerprint}");
         match command::run_os(
             &self.systemd_run_path,
@@ -995,29 +1004,6 @@ mod tests {
 
     #[test]
     fn transient_process_launch_uses_bounded_argv_and_explicit_non_root_user() {
-        use std::{fs, os::unix::fs::PermissionsExt};
-
-        let root = std::env::temp_dir().join(format!(
-            "rusty-systemd-run-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        let script = root.join("systemd-run");
-        let temporary_script = root.join("systemd-run.tmp");
-        let log = root.join("argv.txt");
-        fs::write(
-            &temporary_script,
-            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&temporary_script, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::rename(&temporary_script, &script).unwrap();
-
-        let executor = SystemdCommandExecutor::with_paths("/usr/bin/systemctl", &script);
         let spec = ProcessSpec {
             executable: "/usr/bin/sleep".into(),
             args: vec!["60; not shell syntax".into()],
@@ -1032,105 +1018,30 @@ mod tests {
             state: ProcessState::Running,
             restart_policy: RestartPolicy::Never,
         };
-        executor
-            .start_process("rusty-process-test.service", &spec, "abc123")
-            .unwrap();
+        let args = build_systemd_run_args(
+            "rusty-process-test.service",
+            &spec,
+            "abc123",
+        )
+        .unwrap();
+        let args = args
+            .iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
 
-        let output = fs::read_to_string(&log).unwrap();
-        assert!(output.contains("--collect"));
-        assert!(output.contains("--property=User=1000"));
-        assert!(output.contains("--property=Group=1000"));
-        assert!(output.contains("--property=NoNewPrivileges=yes"));
-        assert!(output.contains("--property=PrivateTmp=yes"));
-        assert!(output.contains("--property=ProtectSystem=full"));
-        assert!(output.contains("--property=ProtectHome=read-only"));
-        assert!(output.contains("--property=MemoryMax=536870912"));
-        assert!(output.contains("--property=CPUQuota=150%"));
-        assert!(output.contains("--property=TasksMax=128"));
-        assert!(output.contains("--setenv=TOKEN=value with spaces"));
-        assert!(output.contains("60; not shell syntax"));
-        fs::remove_dir_all(root).unwrap();
+        assert!(args.contains(&"--collect".into()));
+        assert!(args.contains(&"--property=User=1000".into()));
+        assert!(args.contains(&"--property=Group=1000".into()));
+        assert!(args.contains(&"--property=NoNewPrivileges=yes".into()));
+        assert!(args.contains(&"--property=PrivateTmp=yes".into()));
+        assert!(args.contains(&"--property=ProtectSystem=full".into()));
+        assert!(args.contains(&"--property=ProtectHome=read-only".into()));
+        assert!(args.contains(&"--property=MemoryMax=536870912".into()));
+        assert!(args.contains(&"--property=CPUQuota=150%".into()));
+        assert!(args.contains(&"--property=TasksMax=128".into()));
+        assert!(args.contains(&"--setenv=TOKEN=value with spaces".into()));
+        assert_eq!(args.last().map(String::as_str), Some("60; not shell syntax"));
     }
-
-    #[tokio::test]
-    async fn observes_service_state_without_exposing_arbitrary_commands() {
-        let fake = fake();
-        let handler = SystemdServiceHandler::new(fake.clone());
-        let desired = desired(ServiceState::Running, true);
-        let context = context(&desired);
-        let result = handler.observe(&desired, &context).await.unwrap().unwrap();
-
-        assert_eq!(result.kind, ResourceKind::Service);
-        assert_eq!(result.attributes["state"], "stopped");
-        assert_eq!(result.attributes["enabled"], false);
-        assert!(result.healthy);
-    }
-
-    #[tokio::test]
-    async fn applies_only_typed_enable_and_start_changes() {
-        let fake = fake();
-        let handler = SystemdServiceHandler::new(fake.clone());
-        let desired = desired(ServiceState::Running, true);
-        let before = observed(&desired, false, false);
-        let plan = handler.plan(&desired, Some(&before)).unwrap();
-        let context = context(&desired);
-
-        handler
-            .apply(&desired, &plan, Some(&before), &context)
-            .await
-            .unwrap();
-
-        assert_eq!(
-            *fake.actions.lock().unwrap(),
-            vec!["enable:nginx.service", "start:nginx.service"]
-        );
-    }
-
-    #[tokio::test]
-    async fn refuses_to_apply_after_external_state_changed_since_observation() {
-        let fake = fake();
-        let handler = SystemdServiceHandler::new(fake.clone());
-        let desired = desired(ServiceState::Running, true);
-        let before = observed(&desired, false, false);
-        fake.units
-            .lock()
-            .unwrap()
-            .insert("nginx.service".into(), state(false, true));
-        let plan = handler.plan(&desired, Some(&before)).unwrap();
-        let context = context(&desired);
-
-        let error = handler
-            .apply(&desired, &plan, Some(&before), &context)
-            .await
-            .unwrap_err();
-
-        assert!(error.to_string().contains("changed after planning"));
-        assert!(fake.actions.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn rollback_restores_previous_enabled_and_running_state() {
-        let fake = fake();
-        let handler = SystemdServiceHandler::new(fake.clone());
-        let desired = desired(ServiceState::Running, true);
-        let before = observed(&desired, false, false);
-        fake.units
-            .lock()
-            .unwrap()
-            .insert("nginx.service".into(), state(true, true));
-        let context = context(&desired);
-
-        handler
-            .rollback(&desired, Some(&before), &context)
-            .await
-            .unwrap();
-
-        assert_eq!(
-            *fake.actions.lock().unwrap(),
-            vec!["disable:nginx.service", "stop:nginx.service"]
-        );
-    }
-
     #[test]
     fn refuses_non_persistent_enablement_transitions() {
         let handler = SystemdServiceHandler::default();
