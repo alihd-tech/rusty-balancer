@@ -1083,7 +1083,7 @@ mod tests {
         std::fs::write(
             &systemctl,
             format!(
-                "#!/bin/sh\\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\nDescription=rusty-process:{config_fingerprint}\\nFragmentPath=\\nDropInPaths=\\nNeedDaemonReload=no\\nTransient=yes\\n'\\n"
+                "#!/bin/sh\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\nDescription=rusty-process:{config_fingerprint}\\nFragmentPath=\\nDropInPaths=\\nNeedDaemonReload=no\\nTransient=yes\\n'\n"
             ),
         )
         .unwrap();
@@ -1104,7 +1104,7 @@ mod tests {
             rusty_runtime::TargetValidationState::Verified
         );
 
-        std::fs::write(&systemctl, "#!/bin/sh\\nprintf 'LoadState=not-found\\n'\\n").unwrap();
+        std::fs::write(&systemctl, "#!/bin/sh\nprintf 'LoadState=not-found\\n'\n").unwrap();
         assert_eq!(
             host.revalidate_target(&target, &context).state,
             rusty_runtime::TargetValidationState::Verified
@@ -1112,7 +1112,7 @@ mod tests {
 
         std::fs::write(
             &systemctl,
-            "#!/bin/sh\\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\nDescription=unowned-service\\nFragmentPath=/usr/lib/systemd/system/unowned.service\\nDropInPaths=\\nNeedDaemonReload=no\\nTransient=no\\n'\\n",
+            "#!/bin/sh\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\nDescription=unowned-service\\nFragmentPath=/usr/lib/systemd/system/unowned.service\\nDropInPaths=\\nNeedDaemonReload=no\\nTransient=no\\n'\n",
         )
         .unwrap();
         assert_eq!(

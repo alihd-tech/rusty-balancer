@@ -2,8 +2,8 @@ use crate::command;
 use rusty_runtime::{
     fingerprint, ExecutionPlan, HandlerError, HandlerFuture, ObservedResource, ProcessSandbox,
     ProcessSpec, ProcessState, ResourceHandlerCapabilities, ResourceKind, ResourceSpecType,
-    RestartPolicy, ServiceSpec, ServiceState, TargetIdentity, TargetScope,
-    TypedDesiredResource, TypedResourceHandler,
+    RestartPolicy, ServiceSpec, ServiceState, TargetIdentity, TargetScope, TypedDesiredResource,
+    TypedResourceHandler,
 };
 use serde_json::{json, Value};
 use std::{
