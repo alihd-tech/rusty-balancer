@@ -412,10 +412,16 @@ impl ResourceSpecType for ProcessSpec {
         if self.args.iter().any(|value| value.contains('\0'))
             || self.environment.values().any(|value| value.contains('\0'))
         {
-            return Err("process arguments and environment values must not contain NUL bytes".into());
+            return Err(
+                "process arguments and environment values must not contain NUL bytes".into(),
+            );
         }
         let payload_bytes = self.args.iter().map(String::len).sum::<usize>()
-            + self.environment.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>();
+            + self
+                .environment
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>();
         if payload_bytes > 64 * 1024 {
             return Err("process arguments and environment exceed the 64 KiB payload limit".into());
         }

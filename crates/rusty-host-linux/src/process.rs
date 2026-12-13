@@ -27,8 +27,9 @@ impl SystemdProcessHandler {
     }
 
     fn unit_name(desired: &TypedDesiredResource<ProcessSpec>) -> Result<String, HandlerError> {
-        let identity = serde_json::to_value(&desired.id.0)
-            .map_err(|error| HandlerError::new(format!("encode process resource identity: {error}")))?;
+        let identity = serde_json::to_value(&desired.id.0).map_err(|error| {
+            HandlerError::new(format!("encode process resource identity: {error}"))
+        })?;
         let digest = fingerprint(&identity);
         Ok(format!("rusty-process-{}.service", &digest[..24]))
     }
@@ -58,8 +59,9 @@ impl SystemdProcessHandler {
             None => {
                 let mut actual = desired.spec.clone();
                 actual.state = ProcessState::Stopped;
-                let value = serde_json::to_value(actual)
-                    .map_err(|error| HandlerError::new(format!("encode stopped process state: {error}")))?;
+                let value = serde_json::to_value(actual).map_err(|error| {
+                    HandlerError::new(format!("encode stopped process state: {error}"))
+                })?;
                 (ProcessState::Stopped, true, None, fingerprint(&value))
             }
             Some(state) => {
@@ -72,11 +74,9 @@ impl SystemdProcessHandler {
                     "active" => ProcessState::Running,
                     "inactive" => ProcessState::Stopped,
                     "failed" => ProcessState::Stopped,
-                    other => {
-                        return Err(HandlerError::new(format!(
-                            "managed process unit is in a transitional or unsupported state: {other}"
-                        )))
-                    }
+                    other => return Err(HandlerError::new(format!(
+                        "managed process unit is in a transitional or unsupported state: {other}"
+                    ))),
                 };
                 let healthy = state.active_state != "failed";
                 let description = state.description.clone();
@@ -103,11 +103,13 @@ impl SystemdProcessHandler {
 
         attributes.insert(
             "state".into(),
-            Value::String(match actual_state {
-                ProcessState::Running => "running",
-                ProcessState::Stopped => "stopped",
-            }
-            .into()),
+            Value::String(
+                match actual_state {
+                    ProcessState::Running => "running",
+                    ProcessState::Stopped => "stopped",
+                }
+                .into(),
+            ),
         );
         let actual_config_fingerprint = description
             .as_deref()
@@ -431,7 +433,9 @@ impl TypedResourceHandler for SystemdProcessHandler {
                 }
             })
             .await
-            .map_err(|error| HandlerError::new(format!("managed process rollback task failed: {error}")))??;
+            .map_err(|error| {
+                HandlerError::new(format!("managed process rollback task failed: {error}"))
+            })??;
             Ok(())
         })
     }
@@ -539,10 +543,11 @@ mod tests {
         }
     }
 
-    fn context(desired: &TypedDesiredResource<ProcessSpec>) -> rusty_runtime::handler::OperationContext {
+    fn context(
+        desired: &TypedDesiredResource<ProcessSpec>,
+    ) -> rusty_runtime::handler::OperationContext {
         let unit = SystemdProcessHandler::unit_name(desired).unwrap();
-        let config_fingerprint =
-            SystemdProcessHandler::config_fingerprint(&desired.spec).unwrap();
+        let config_fingerprint = SystemdProcessHandler::config_fingerprint(&desired.spec).unwrap();
         rusty_runtime::handler::OperationContext {
             operation_id: "operation-process-1".into(),
             idempotency_key: "operation-process-1:apply".into(),
@@ -743,8 +748,14 @@ mod tests {
         let before = handler.observe(&desired, &context).await.unwrap().unwrap();
         let plan = handler.plan(&desired, Some(&before)).unwrap();
 
-        handler.apply(&desired, &plan, Some(&before), &context).await.unwrap();
-        handler.rollback(&desired, Some(&before), &context).await.unwrap();
+        handler
+            .apply(&desired, &plan, Some(&before), &context)
+            .await
+            .unwrap();
+        handler
+            .rollback(&desired, Some(&before), &context)
+            .await
+            .unwrap();
 
         assert_eq!(executor.actions.lock().unwrap().len(), 2);
         assert!(executor.actions.lock().unwrap()[0].starts_with("launch:"));
@@ -793,8 +804,14 @@ mod tests {
         let before = handler.observe(&stopped, &context).await.unwrap().unwrap();
         let plan = handler.plan(&stopped, Some(&before)).unwrap();
 
-        handler.apply(&stopped, &plan, Some(&before), &context).await.unwrap();
-        handler.rollback(&stopped, Some(&before), &context).await.unwrap();
+        handler
+            .apply(&stopped, &plan, Some(&before), &context)
+            .await
+            .unwrap();
+        handler
+            .rollback(&stopped, Some(&before), &context)
+            .await
+            .unwrap();
 
         let actions = executor.actions.lock().unwrap().clone();
         assert_eq!(

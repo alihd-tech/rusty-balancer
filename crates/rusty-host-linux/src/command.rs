@@ -155,13 +155,8 @@ mod tests {
 
     #[test]
     fn rejects_output_above_the_configured_limit_while_streaming() {
-        let error = run(
-            Path::new("/usr/bin/yes"),
-            &[],
-            Duration::from_secs(2),
-            128,
-        )
-        .unwrap_err();
+        let error = run(Path::new("/usr/bin/yes"), &[], Duration::from_secs(2), 128)
+            .unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("output exceeded"));

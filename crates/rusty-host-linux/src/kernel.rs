@@ -95,7 +95,10 @@ impl LinuxHost {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            if properties.insert(key.to_owned(), value.to_owned()).is_some() {
+            if properties
+                .insert(key.to_owned(), value.to_owned())
+                .is_some()
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "systemctl returned duplicate unit properties",

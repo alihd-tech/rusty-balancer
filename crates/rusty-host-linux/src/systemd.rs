@@ -1,9 +1,9 @@
 use crate::command;
 use rusty_runtime::{
-    fingerprint, ExecutionPlan, HandlerError, HandlerFuture, ObservedResource,
-    ProcessSandbox, ProcessSpec, ResourceHandlerCapabilities, ResourceKind, ResourceSpecType,
-    RestartPolicy, ServiceSpec, ServiceState, TargetIdentity, TargetScope,
-    TypedDesiredResource, TypedResourceHandler,
+    fingerprint, ExecutionPlan, HandlerError, HandlerFuture, ObservedResource, ProcessSandbox,
+    ProcessSpec, ResourceHandlerCapabilities, ResourceKind, ResourceSpecType, RestartPolicy,
+    ServiceSpec, ServiceState, TargetIdentity, TargetScope, TypedDesiredResource,
+    TypedResourceHandler,
 };
 use serde_json::{json, Value};
 use std::{
@@ -212,7 +212,10 @@ impl SystemdExecutor for SystemdCommandExecutor {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            if properties.insert(key.to_owned(), value.to_owned()).is_some() {
+            if properties
+                .insert(key.to_owned(), value.to_owned())
+                .is_some()
+            {
                 return Err(HandlerError::new(
                     "systemd returned duplicate unit properties",
                 ));
@@ -727,8 +730,7 @@ impl TypedResourceHandler for SystemdServiceHandler {
                 HandlerError::new("systemd service apply requires a captured pre-change state")
             })?;
             let (was_enabled, was_running) = Self::previous_state(before)?;
-            let expected_definition_fingerprint =
-                Self::target_definition_fingerprint(context)?;
+            let expected_definition_fingerprint = Self::target_definition_fingerprint(context)?;
             let before_definition_fingerprint = before
                 .attributes
                 .get("unit_definition_fingerprint")
@@ -791,8 +793,7 @@ impl TypedResourceHandler for SystemdServiceHandler {
                 HandlerError::new("systemd rollback requires a captured pre-change state")
             })?;
             let (before_enabled, before_running) = Self::previous_state(before)?;
-            let expected_definition_fingerprint =
-                Self::target_definition_fingerprint(context)?;
+            let expected_definition_fingerprint = Self::target_definition_fingerprint(context)?;
             let before_definition_fingerprint = before
                 .attributes
                 .get("unit_definition_fingerprint")
