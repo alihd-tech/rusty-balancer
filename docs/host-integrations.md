@@ -9,9 +9,22 @@ This document distinguishes provider code that exists in Rusty Balancer from int
 | Linux host identity | Kernel release, boot identity, namespace identity, cgroup membership | Observation only |
 | Linux capability evidence | procfs/sysfs evidence with available, unavailable, unknown and degraded states | No privileged probes |
 | Target revalidation | Host, network interface, process, cgroup and systemd unit identities | Unknown evidence fails closed |
-| systemd services | Observe existing unit state; enable/disable; start/stop; post-operation observation and rollback contract | Linux/systemd only; does not create or edit unit files |
+| systemd services | Observe existing unit state; enable/disable; start/stop; post-operation observation and rollback contract | Linux/systemd only; does not create or edit unit files |\n| systemd-managed processes | Transient unit launch; explicit non-root UID and optional GID; argv/environment/working directory; restart policy; stop/start; ownership fingerprint and rollback | Requires executable systemd-run and system manager; process configuration is immutable for one resource identity; inline environment values are not a secret store |
 | Command execution | Fixed executable plus argument vector, timeout, bounded output, no shell | Internal adapter primitive, not a public command capability |
 | Runtime admission | Typed handlers, host capability gate, target binding, principal/action authorization, operation journal | Standalone CLI uses ReadOnlyAuthorizer |
+
+## systemd-managed process provider
+
+The process provider creates a transient systemd service unit using a deterministic unit name derived from the resource identity. The unit description carries a configuration fingerprint so Rusty can distinguish its own process from an unrelated unit.
+
+- Launch requires an explicit non-root `run_as_uid`; `run_as_gid` is optional and root IDs are rejected.
+- Executable and arguments are passed as an argv vector, never as a shell command.
+- Working directory, environment and restart policy are mapped to a fixed set of systemd properties.
+- `systemd-run --collect` allows stopped transient units to be garbage-collected; a later start recreates them.
+- Existing unit configuration is immutable for that resource identity. Reconfiguration requires a new resource identity rather than silently replacing a process.
+- Failed or transitional units are reported unhealthy and require explicit recovery.
+
+Environment values are still passed through the systemd-run argument vector during launch and are visible to privileged host inspection. Do not treat inline process environment values as a secret-management mechanism.
 
 ## systemd service provider
 
@@ -40,7 +53,7 @@ A future Core OS integration must supply an authority adapter that validates the
 
 | Integration | Required implementation |
 | --- | --- |
-| Native process lifecycle | Stable process-instance identity, pidfd-bound signalling, safe launch policy, bounded stdio, supervisor and crash recovery |
+| Direct process supervisor | pidfd-bound direct process signalling, native process-tree control, bounded stdio capture, and crash recovery independent of systemd |
 | OCI/Docker | Typed workload spec, image identity/digest, container lifecycle, health, volumes, networks, limits and rollback |
 | containerd | Runtime adapter with explicit namespace, snapshot, task and container ownership |
 | Network interfaces | Netlink-backed address, link, route and MTU operations with pre-change capture and rollback |
