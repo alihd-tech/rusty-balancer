@@ -27,7 +27,7 @@ The project is organized as a 13-crate Rust workspace. Its networking data plane
 | HTTP/3 | Optional QUIC ingress using the shared HTTPS application router (experimental; manual certificates) |
 | Management | Optional loopback-only bearer-token API for status, health, metrics, configuration generations, rollback, and cache operations |
 | Operations | Graceful shutdown, structured logs, Prometheus-format metrics, Docker Compose and systemd examples |
-| Host runtime | Versioned state recovery, Linux host inspection, typed resource schemas, capability-discoverable handlers, authorization and execution contracts, and independent readiness |
+| Host runtime | Versioned recovery, Linux host inspection, target revalidation, and a typed systemd service provider behind an authorization boundary |
 
 ## Architecture
 
@@ -87,7 +87,7 @@ flowchart TB
     L4["balancer-transport<br/>TCP and UDP"]
     H3["balancer-http3<br/>QUIC ingress"]
     RUNTIME["rusty-runtime<br/>desired state and lifecycle"]
-    HOST["rusty-host-linux<br/>read-only host inspection"]
+    HOST["rusty-host-linux<br/>Linux inspection + typed host providers"]
     HANDLERS["typed handler registry<br/>authorization · apply · verify · rollback"]
 
     CLI --> CFG
@@ -125,7 +125,7 @@ flowchart TB
 | `balancer-transport` | TCP forwarding, TLS SNI passthrough, PROXY protocol v1 output, and UDP sessions |
 | `balancer-http3` | QUIC/HTTP/3 ingress adapter that dispatches through the shared HTTPS router |
 | `rusty-runtime` | Typed desired-state schemas, handler registry, authorization/execution contracts, versioned persistence, reconciliation, recovery, and lifecycle reporting |
-| `rusty-host-linux` | Linux host identity, capability, and inventory inspection without host mutation |
+| `rusty-host-linux` | Linux identity, capability discovery, target revalidation, bounded command execution, and typed systemd service lifecycle provider |
 
 ## Quick start
 
@@ -154,7 +154,7 @@ Start the service:
 cargo run --locked -p rusty-balancer -- serve
 ```
 
-The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams. Startup also inspects Linux host identity and recovers the versioned runtime state at `state/runtime.json` before binding listeners. The standalone CLI registers no mutating host handlers and uses a read-only execution authorizer; resource schemas and handler contracts do not grant host execution.
+The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams. Startup also inspects Linux host identity and recovers the versioned runtime state at `state/runtime.json` before binding listeners. The standalone CLI registers the typed systemd service provider but uses a read-only execution authorizer. The provider advertises its implementation capabilities, while the CLI still denies Apply and Rollback. Resource schemas and provider registration never grant host execution authority.
 
 In separate terminals, start the example upstreams:
 
@@ -436,7 +436,7 @@ Record the commit, machine, operating system, Rust toolchain, configuration, wor
 
 | Guide | Description |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Runtime boundaries, request flow, crate relationships, and control plane |
+| [Architecture](docs/architecture.md) | Runtime boundaries, request flow, crate relationships, and control plane |\n| [Host integrations](docs/host-integrations.md) | Linux provider coverage, execution boundaries, and migration status |
 | [Configuration reference](docs/configuration.md) | TOML sections, fields, defaults, constraints, and reload behavior |
 | [Traffic policies](docs/traffic.md) | Access control, request limits, rate limiting, cache, and WebSockets |
 | [TLS and certificates](docs/tls.md) | Manual certificates, ACME, SNI, redirects, and HTTPS upstreams |
