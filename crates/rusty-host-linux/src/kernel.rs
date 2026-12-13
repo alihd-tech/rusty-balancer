@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     io,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -212,6 +212,36 @@ impl LinuxHost {
                     .into(),
             ),
         );
+
+        let systemd_run_path = Path::new("/usr/bin/systemd-run");
+        match std::fs::metadata(systemd_run_path) {
+            Ok(metadata) if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 => {
+                add(
+                    "host.linux.process_manager.systemd_run",
+                    CapabilityState::Available,
+                    "/usr/bin/systemd-run executable metadata",
+                    Some("systemd-run is executable for transient process units".into()),
+                );
+            }
+            Ok(_) => add(
+                "host.linux.process_manager.systemd_run",
+                CapabilityState::Unavailable,
+                "/usr/bin/systemd-run executable metadata",
+                Some("systemd-run is not an executable regular file".into()),
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => add(
+                "host.linux.process_manager.systemd_run",
+                CapabilityState::Unavailable,
+                "/usr/bin/systemd-run executable metadata",
+                Some("systemd-run is not installed".into()),
+            ),
+            Err(error) => add(
+                "host.linux.process_manager.systemd_run",
+                CapabilityState::Unknown,
+                "/usr/bin/systemd-run executable metadata",
+                Some(format!("could not inspect systemd-run: {error}")),
+            ),
+        }
 
         let systemd_runtime = self.run_root.join("systemd/system");
         match std::fs::metadata(&systemd_runtime) {
