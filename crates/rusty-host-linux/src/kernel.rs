@@ -240,13 +240,13 @@ impl LinuxHost {
             Err(error) if error.kind() == io::ErrorKind::NotFound => add(
                 "host.linux.process_manager.systemd_run",
                 CapabilityState::Unavailable,
-                "/usr/bin/systemd-run executable metadata",
+                &systemd_run_source,
                 Some("systemd-run is not installed".into()),
             ),
             Err(error) => add(
                 "host.linux.process_manager.systemd_run",
                 CapabilityState::Unknown,
-                "/usr/bin/systemd-run executable metadata",
+                &systemd_run_source,
                 Some(format!("could not inspect systemd-run: {error}")),
             ),
         }
