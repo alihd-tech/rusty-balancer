@@ -5,8 +5,8 @@ use crate::{
         ResourceHandlerCapabilities, ResourceHandlerRegistry,
     },
     host::{
-        CapabilityCheck, CapabilityState, HostCapabilityGate, HostCapabilitySnapshot, HostIdentity,
-        HostInspector,
+        CapabilityCheck, CapabilityState, HostCapabilityGate, HostCapabilitySnapshot,
+        HostExecutionContext, HostIdentity, HostInspector,
     },
     model::{DesiredResource, ResourceKind},
     store::{StateStore, StoreError},
@@ -130,6 +130,7 @@ pub struct RuntimeStatus {
     pub phase: RuntimePhase,
     pub host: Option<HostIdentity>,
     pub host_capabilities: Option<HostCapabilitySnapshot>,
+    pub host_execution_context: Option<HostExecutionContext>,
     pub recovery: Option<RecoverySummary>,
     pub error: Option<String>,
     #[serde(default)]
@@ -144,6 +145,7 @@ impl RuntimeStatus {
             phase: RuntimePhase::Disabled,
             host: None,
             host_capabilities: None,
+            host_execution_context: None,
             recovery: None,
             error: None,
             handler_capabilities: Vec::new(),
@@ -168,6 +170,7 @@ impl RuntimeStatusHandle {
             phase: RuntimePhase::Starting,
             host: None,
             host_capabilities: None,
+            host_execution_context: None,
             recovery: None,
             error: None,
             handler_capabilities,
@@ -190,6 +193,10 @@ impl RuntimeStatusHandle {
         self.update(|status| status.host = Some(host));
     }
 
+    pub fn set_host_execution_context(&self, context: Option<HostExecutionContext>) {
+        self.update(|status| status.host_execution_context = context);
+    }
+
     pub fn set_host_capabilities(&self, snapshot: HostCapabilitySnapshot) {
         self.update(|status| {
             status.handler_availability =
@@ -197,7 +204,9 @@ impl RuntimeStatusHandle {
             let handlers_unavailable = status.handler_availability.iter().any(|handler| {
                 matches!(
                     handler.state,
-                    HandlerAvailabilityState::Unavailable | HandlerAvailabilityState::Degraded
+                    HandlerAvailabilityState::Unsupported
+                        | HandlerAvailabilityState::Unavailable
+                        | HandlerAvailabilityState::Degraded
                 )
             });
             if matches!(status.phase, RuntimePhase::Ready | RuntimePhase::Degraded) {
@@ -302,31 +311,39 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         let inspector: Arc<dyn HostInspector> = Arc::new(inspector);
         let inspector_for_task = Arc::clone(&inspector);
 
-        let (host, host_capabilities) = match tokio::task::spawn_blocking(move || {
-            let host = inspector_for_task.inspect()?;
-            let capabilities = inspector_for_task.inspect_capabilities(&host);
-            Ok::<_, std::io::Error>((host, capabilities))
-        })
-        .await
-        {
-            Ok(Ok(result)) => result,
-            Ok(Err(error)) => {
-                status.mark_failed(error.to_string());
-                return Err(RuntimeBootstrapError::HostInspection(error));
-            }
-            Err(error) => {
-                status.mark_failed(error.to_string());
-                return Err(RuntimeBootstrapError::HostInspectionTask(error.to_string()));
-            }
-        };
+        let (host, host_capabilities, host_execution_context) =
+            match tokio::task::spawn_blocking(move || {
+                let host = inspector_for_task.inspect()?;
+                let capabilities = inspector_for_task.inspect_capabilities(&host);
+                let execution_context = inspector_for_task.inspect_execution_context().ok();
+                Ok::<_, std::io::Error>((host, capabilities, execution_context))
+            })
+            .await
+            {
+                Ok(Ok(result)) => result,
+                Ok(Err(error)) => {
+                    status.mark_failed(error.to_string());
+                    return Err(RuntimeBootstrapError::HostInspection(error));
+                }
+                Err(error) => {
+                    status.mark_failed(error.to_string());
+                    return Err(RuntimeBootstrapError::HostInspectionTask(error.to_string()));
+                }
+            };
         status.set_host(host);
         status.set_host_capabilities(host_capabilities.clone());
+        status.set_host_execution_context(host_execution_context);
         status.set_phase(RuntimePhase::Recovering);
 
         let capability_gate = HostCapabilityGate::new(host_capabilities);
         let guarded_authorizer =
             CapabilityGatedAuthorizer::new(authorizer, capability_gate.clone());
-        let engine = ReconcileEngine::new(handlers, guarded_authorizer, store);
+        let engine = ReconcileEngine::with_host_inspector(
+            handlers,
+            guarded_authorizer,
+            store,
+            Arc::clone(&inspector),
+        );
         match engine.recover().await {
             Ok(report) => {
                 status.set_recovery(RecoverySummary::from(&report));
@@ -378,12 +395,17 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         });
         let inspector = Arc::clone(&self.inspector);
         let fallback_identity = identity.clone();
-        let snapshot =
-            tokio::task::spawn_blocking(move || inspector.inspect_capabilities(&identity))
-                .await
-                .unwrap_or_else(|_| HostCapabilitySnapshot::unknown(&fallback_identity));
+        let inspected = tokio::task::spawn_blocking(move || {
+            let capabilities = inspector.inspect_capabilities(&identity);
+            let execution_context = inspector.inspect_execution_context().ok();
+            (capabilities, execution_context)
+        })
+        .await;
+        let (snapshot, execution_context) = inspected
+            .unwrap_or_else(|_| (HostCapabilitySnapshot::unknown(&fallback_identity), None));
         self.capability_gate.replace(snapshot.clone());
         self.status.set_host_capabilities(snapshot.clone());
+        self.status.set_host_execution_context(execution_context);
         snapshot
     }
 
@@ -561,6 +583,15 @@ mod tests {
                 summary: "test service plan".into(),
                 reversible: true,
                 required_host_capabilities: Vec::new(),
+                target: crate::host::TargetIdentity::new(
+                    ResourceKind::Service,
+                    _desired.id.clone(),
+                    "systemd:test.service",
+                    crate::host::TargetScope::SystemdUnit {
+                        unit: "test.service".into(),
+                        invocation_id: None,
+                    },
+                ),
             })
         }
 

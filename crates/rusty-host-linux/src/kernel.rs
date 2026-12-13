@@ -1,11 +1,13 @@
 use rusty_runtime::{
-    CapabilityState, HostCapabilityEvidence, HostCapabilitySnapshot, HostIdentity, HostInspector,
+    CapabilityState, HostCapabilityEvidence, HostCapabilitySnapshot, HostExecutionContext,
+    HostIdentity, HostInspector, NamespaceIdentity, TargetIdentity, TargetScope, TargetValidation,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     io,
-    path::PathBuf,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -24,6 +26,7 @@ pub struct LinuxHost {
     proc_root: PathBuf,
     sys_root: PathBuf,
     run_root: PathBuf,
+    systemctl_path: PathBuf,
 }
 
 impl Default for LinuxHost {
@@ -44,7 +47,92 @@ impl LinuxHost {
             proc_root,
             sys_root,
             run_root,
+            systemctl_path: PathBuf::from("/usr/bin/systemctl"),
         }
+    }
+
+    /// Override the system manager executable for controlled tests and non-standard layouts.
+    pub fn with_systemctl_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.systemctl_path = path.into();
+        self
+    }
+
+    fn inspect_systemd_unit(&self, unit: &str) -> Result<(String, Option<String>), io::Error> {
+        let output = crate::command::run(
+            &self.systemctl_path,
+            &[
+                "--system",
+                "--no-pager",
+                "show",
+                "--property=LoadState",
+                "--property=InvocationID",
+                unit,
+            ],
+            std::time::Duration::from_secs(3),
+            4096,
+        )?;
+        if !output.status.success() {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "systemctl could not inspect the requested unit",
+            ));
+        }
+        let text = String::from_utf8(output.stdout).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "systemctl returned non-UTF-8 output")
+        })?;
+        let mut load_state = None;
+        let mut invocation_id = None;
+        for line in text.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                match key {
+                    "LoadState" => load_state = Some(value.to_owned()),
+                    "InvocationID" => {
+                        invocation_id = (!value.is_empty()).then(|| value.to_owned())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let load_state = load_state.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "systemctl omitted LoadState")
+        })?;
+        Ok((load_state, invocation_id))
+    }
+
+    fn inspect_cgroup_target(&self, path: &str) -> Result<std::fs::Metadata, io::Error> {
+        let relative = Path::new(path).strip_prefix("/").map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cgroup target path must be absolute",
+            )
+        })?;
+        let root = self.sys_root.join("fs/cgroup");
+        let root_metadata = std::fs::symlink_metadata(&root)?;
+        if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cgroup mount root is not a real directory",
+            ));
+        }
+
+        let mut current = root;
+        for component in relative.components() {
+            let Component::Normal(segment) = component else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cgroup target path contains a non-normal component",
+                ));
+            };
+            current.push(segment);
+            let metadata = std::fs::symlink_metadata(&current)?;
+            if metadata.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "cgroup target path traverses a symbolic link",
+                ));
+            }
+        }
+        std::fs::metadata(current)
     }
 
     fn kernel_release(&self) -> Result<String, io::Error> {
@@ -280,6 +368,10 @@ impl LinuxHost {
             }
         }
 
+        let execution_context_fingerprint = self
+            .inspect_execution_context()
+            .ok()
+            .map(|context| context.fingerprint());
         HostCapabilitySnapshot {
             schema_version: 1,
             platform: identity.platform.clone(),
@@ -288,6 +380,7 @@ impl LinuxHost {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis(),
+            execution_context_fingerprint,
             capabilities,
         }
     }
@@ -321,6 +414,202 @@ impl HostInspector for LinuxHost {
 
     fn inspect_capabilities(&self, identity: &HostIdentity) -> HostCapabilitySnapshot {
         self.capability_snapshot(identity)
+    }
+
+    fn inspect_execution_context(&self) -> Result<HostExecutionContext, io::Error> {
+        let kernel_release = self.kernel_release()?;
+        let boot_id = std::fs::read_to_string(self.proc_root.join("sys/kernel/random/boot_id"))?
+            .trim()
+            .to_owned();
+        if boot_id.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Linux boot ID is empty",
+            ));
+        }
+
+        let namespaces = crate::namespaces::inspect_current(&self.proc_root)?
+            .into_iter()
+            .map(|namespace| NamespaceIdentity {
+                kind: namespace.kind,
+                inode: namespace.inode,
+            })
+            .collect::<Vec<_>>();
+        let cgroup_membership = std::fs::read_to_string(self.proc_root.join("self/cgroup"))
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let context = HostExecutionContext {
+            platform: "linux".into(),
+            kernel_release,
+            boot_id: Some(boot_id),
+            namespaces,
+            cgroup_membership,
+            observed_at_unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        };
+        context
+            .validate()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if !context.is_complete() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Linux execution context is missing boot, network, mount or PID namespace identity",
+            ));
+        }
+        Ok(context)
+    }
+
+    fn revalidate_target(
+        &self,
+        target: &TargetIdentity,
+        expected_host: &HostExecutionContext,
+    ) -> TargetValidation {
+        let unknown = |detail: String| TargetValidation::unknown(target, expected_host, detail);
+        let mismatch = |detail: String| TargetValidation::mismatch(target, expected_host, detail);
+
+        if let Err(error) = target.validate() {
+            return unknown(format!("target descriptor is invalid: {error}"));
+        }
+        if !expected_host.is_complete() || expected_host.validate().is_err() {
+            return unknown("captured host execution context is incomplete or invalid".into());
+        }
+
+        let current = match self.inspect_execution_context() {
+            Ok(context) => context,
+            Err(error) => {
+                return unknown(format!("could not refresh host execution context: {error}"))
+            }
+        };
+        if current.fingerprint() != expected_host.fingerprint() {
+            return mismatch("host boot or namespace identity changed after planning".into());
+        }
+
+        match &target.scope {
+            TargetScope::Host => TargetValidation::verified(
+                target,
+                &current,
+                "host boot and namespace identities still match",
+            ),
+            TargetScope::NetworkInterface {
+                name,
+                ifindex,
+                namespace_inode,
+            } => {
+                let current_net_inode = current
+                    .namespaces
+                    .iter()
+                    .find(|namespace| namespace.kind == "net")
+                    .map(|namespace| namespace.inode);
+                if current_net_inode != Some(*namespace_inode) {
+                    return mismatch("network namespace identity no longer matches the target".into());
+                }
+                let ifindex_path = self.sys_root.join("class/net").join(name).join("ifindex");
+                match std::fs::read_to_string(ifindex_path) {
+                    Ok(value) => match value.trim().parse::<u32>() {
+                        Ok(actual) if actual == *ifindex => TargetValidation::verified(
+                            target,
+                            &current,
+                            "network interface name, ifindex and namespace identity match",
+                        ),
+                        Ok(actual) => mismatch(format!(
+                            "network interface ifindex changed: expected {ifindex}, found {actual}"
+                        )),
+                        Err(_) => unknown("network interface ifindex could not be parsed".into()),
+                    },
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        mismatch("network interface no longer exists in the target namespace".into())
+                    }
+                    Err(error) => unknown(format!("could not inspect network interface ifindex: {error}")),
+                }
+            }
+            TargetScope::Process {
+                pid,
+                start_time_ticks,
+                namespaces,
+            } => {
+                let actual_start = match crate::namespaces::process_start_time_ticks(&self.proc_root, *pid) {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return mismatch("target process no longer exists".into())
+                    }
+                    Err(error) => return unknown(format!("could not inspect target process identity: {error}")),
+                };
+                if actual_start != *start_time_ticks {
+                    return mismatch(format!(
+                        "PID was reused or process changed: expected start time {start_time_ticks}, found {actual_start}"
+                    ));
+                }
+                let actual_namespaces = match crate::namespaces::inspect_process(&self.proc_root, *pid) {
+                    Ok(values) => values
+                        .into_iter()
+                        .map(|namespace| NamespaceIdentity {
+                            kind: namespace.kind,
+                            inode: namespace.inode,
+                        })
+                        .collect::<Vec<_>>(),
+                    Err(error) => return unknown(format!("could not inspect target process namespaces: {error}")),
+                };
+                if actual_namespaces.as_slice() != namespaces.as_slice() {
+                    return mismatch("target process namespace identities changed".into());
+                }
+                TargetValidation::verified(
+                    target,
+                    &current,
+                    "PID start time and process namespace identities match",
+                )
+            }
+            TargetScope::Cgroup {
+                path,
+                device,
+                inode,
+            } => {
+                match self.inspect_cgroup_target(path) {
+                    Ok(metadata) if metadata.dev() == *device && metadata.ino() == *inode => {
+                        TargetValidation::verified(
+                            target,
+                            &current,
+                            "cgroup path, device and inode identities match",
+                        )
+                    }
+                    Ok(metadata) => mismatch(format!(
+                        "cgroup identity changed: expected device/inode {device}/{inode}, found {}/{}",
+                        metadata.dev(),
+                        metadata.ino()
+                    )),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        mismatch("target cgroup no longer exists".into())
+                    }
+                    Err(error) => unknown(format!("could not inspect target cgroup: {error}")),
+                }
+            }
+            TargetScope::SystemdUnit {
+                unit,
+                invocation_id,
+            } => match self.inspect_systemd_unit(unit) {
+                Ok((load_state, _)) if load_state == "not-found" => {
+                    mismatch("systemd unit no longer exists".into())
+                }
+                Ok((load_state, _)) if !matches!(load_state.as_str(), "loaded" | "masked") => {
+                    unknown(format!("systemd unit has unsupported load state {load_state}"))
+                }
+                Ok((_, actual_invocation))
+                    if invocation_id
+                        .as_ref()
+                        .is_some_and(|expected| actual_invocation.as_ref() != Some(expected)) =>
+                {
+                    mismatch("systemd unit invocation identity changed".into())
+                }
+                Ok(_) => TargetValidation::verified(
+                    target,
+                    &current,
+                    "systemd manager confirms the target unit is loaded",
+                ),
+                Err(error) => unknown(format!("could not inspect systemd unit identity: {error}")),
+            },
+        }
     }
 }
 
@@ -383,6 +672,266 @@ mod tests {
             .capabilities
             .contains_key("host.linux.network.interfaces.read"));
         assert!(snapshot.observed_at_unix_ms > 0);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn execution_fixture(label: &str) -> (std::path::PathBuf, LinuxHost) {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "rusty-target-revalidation-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let proc_root = root.join("proc");
+        let sys_root = root.join("sys");
+        std::fs::create_dir_all(proc_root.join("self/ns")).unwrap();
+        std::fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
+        std::fs::create_dir_all(sys_root.join("class/net/eth0")).unwrap();
+        std::fs::write(proc_root.join("sys/kernel/osrelease"), "test-kernel\n").unwrap();
+        std::fs::write(
+            proc_root.join("sys/kernel/random/boot_id"),
+            "01234567-89ab-cdef-0123-456789abcdef\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proc_root.join("self/cgroup"),
+            "0::/system.slice/test.scope\n",
+        )
+        .unwrap();
+        for (kind, inode) in [("mnt", 10), ("net", 11), ("pid", 12), ("user", 13)] {
+            symlink(
+                format!("{kind}:[{inode}]"),
+                proc_root.join("self/ns").join(kind),
+            )
+            .unwrap();
+        }
+        std::fs::write(sys_root.join("class/net/eth0/ifindex"), "2\n").unwrap();
+        let host = LinuxHost::new(&proc_root, &sys_root);
+        (root, host)
+    }
+
+    #[test]
+    fn revalidates_network_interface_identity_and_detects_ifindex_reuse() {
+        let (root, host) = execution_fixture("interface");
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Network,
+            rusty_runtime::model::ResourceId("network:wan0".into()),
+            "netdev:eth0",
+            TargetScope::NetworkInterface {
+                name: "eth0".into(),
+                ifindex: 2,
+                namespace_inode: 11,
+            },
+        );
+
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+        std::fs::write(root.join("sys/class/net/eth0/ifindex"), "3\n").unwrap();
+        let result = host.revalidate_target(&target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
+        assert!(result.detail.contains("ifindex changed"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidation_fails_when_host_namespace_identity_changes() {
+        let (root, host) = execution_fixture("host-context");
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::RuntimeConfig,
+            rusty_runtime::model::ResourceId("runtime:logging".into()),
+            "host",
+            TargetScope::Host,
+        );
+
+        std::fs::remove_file(root.join("proc/self/ns/net")).unwrap();
+        std::os::unix::fs::symlink("net:[99]", root.join("proc/self/ns/net")).unwrap();
+        let result = host.revalidate_target(&target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
+        assert!(result.detail.contains("identity changed"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidates_process_start_time_and_namespace_set() {
+        use std::os::unix::fs::symlink;
+
+        let (root, host) = execution_fixture("process");
+        let proc_root = root.join("proc");
+        let process_ns = proc_root.join("123/ns");
+        std::fs::create_dir_all(&process_ns).unwrap();
+        for (kind, inode) in [("mnt", 20), ("net", 21), ("pid", 22), ("user", 23)] {
+            symlink(format!("{kind}:[{inode}]"), process_ns.join(kind)).unwrap();
+        }
+        let mut fields = vec!["S"; 20];
+        fields[19] = "42";
+        std::fs::write(
+            proc_root.join("123/stat"),
+            format!("123 (worker (pool)) {}", fields.join(" ")),
+        )
+        .unwrap();
+
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Process,
+            rusty_runtime::model::ResourceId("process:worker".into()),
+            "pid:123",
+            TargetScope::Process {
+                pid: 123,
+                start_time_ticks: 42,
+                namespaces: vec![
+                    NamespaceIdentity {
+                        kind: "mnt".into(),
+                        inode: 20,
+                    },
+                    NamespaceIdentity {
+                        kind: "net".into(),
+                        inode: 21,
+                    },
+                    NamespaceIdentity {
+                        kind: "pid".into(),
+                        inode: 22,
+                    },
+                    NamespaceIdentity {
+                        kind: "user".into(),
+                        inode: 23,
+                    },
+                ],
+            },
+        );
+
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+
+        fields[19] = "43";
+        std::fs::write(
+            proc_root.join("123/stat"),
+            format!("123 (worker (pool)) {}", fields.join(" ")),
+        )
+        .unwrap();
+        let result = host.revalidate_target(&target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
+        assert!(result.detail.contains("PID was reused"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidates_cgroup_filesystem_identity() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (root, host) = execution_fixture("cgroup");
+        let cgroup = root.join("sys/fs/cgroup/system.slice/worker.scope");
+        std::fs::create_dir_all(&cgroup).unwrap();
+        let metadata = std::fs::metadata(&cgroup).unwrap();
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Process,
+            rusty_runtime::model::ResourceId("process:worker".into()),
+            "cgroup:/system.slice/worker.scope",
+            TargetScope::Cgroup {
+                path: "/system.slice/worker.scope".into(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+        );
+
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+
+        let stale_target = TargetIdentity::new(
+            target.resource_kind,
+            target.resource_id.clone(),
+            target.locator.clone(),
+            TargetScope::Cgroup {
+                path: "/system.slice/worker.scope".into(),
+                device: metadata.dev(),
+                inode: metadata.ino() + 1,
+            },
+        );
+        let result = host.revalidate_target(&stale_target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Mismatch);
+        assert!(result.detail.contains("cgroup identity changed"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn revalidates_systemd_unit_against_authoritative_manager_state() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, host) = execution_fixture("systemd-loaded");
+        let systemctl = root.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            "#!/bin/sh\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let host = host.with_systemctl_path(&systemctl);
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Service,
+            rusty_runtime::model::ResourceId("service:web".into()),
+            "systemd:nginx.service",
+            TargetScope::SystemdUnit {
+                unit: "nginx.service".into(),
+                invocation_id: None,
+            },
+        );
+        assert_eq!(
+            host.revalidate_target(&target, &context).state,
+            rusty_runtime::TargetValidationState::Verified
+        );
+
+        let stale = TargetIdentity::new(
+            target.resource_kind,
+            target.resource_id.clone(),
+            target.locator.clone(),
+            TargetScope::SystemdUnit {
+                unit: "nginx.service".into(),
+                invocation_id: Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into()),
+            },
+        );
+        assert_eq!(
+            host.revalidate_target(&stale, &context).state,
+            rusty_runtime::TargetValidationState::Mismatch
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn systemd_target_is_unknown_when_the_service_manager_cannot_be_inspected() {
+        let (root, host) = execution_fixture("systemd");
+        let host = host.with_systemctl_path(root.join("missing-systemctl"));
+        let context = host.inspect_execution_context().unwrap();
+        let target = TargetIdentity::new(
+            rusty_runtime::model::ResourceKind::Service,
+            rusty_runtime::model::ResourceId("service:web".into()),
+            "systemd:nginx.service",
+            TargetScope::SystemdUnit {
+                unit: "nginx.service".into(),
+                invocation_id: None,
+            },
+        );
+
+        let result = host.revalidate_target(&target, &context);
+        assert_eq!(result.state, rusty_runtime::TargetValidationState::Unknown);
+        assert!(result.detail.contains("systemd unit identity"));
 
         std::fs::remove_dir_all(root).unwrap();
     }

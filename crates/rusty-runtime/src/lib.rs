@@ -18,7 +18,8 @@ pub use handler::{
 };
 pub use host::{
     CapabilityCheck, CapabilityState, HostCapabilityEvidence, HostCapabilityGate,
-    HostCapabilitySnapshot, HostIdentity, HostInspector,
+    HostCapabilitySnapshot, HostExecutionContext, HostIdentity, HostInspector, NamespaceIdentity,
+    TargetIdentity, TargetScope, TargetValidation, TargetValidationState,
 };
 pub use lifecycle::{
     HandlerAvailability, HandlerAvailabilityState, RecoverySummary, RuntimeBootstrapError,

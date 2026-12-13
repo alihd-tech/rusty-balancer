@@ -284,6 +284,7 @@ impl ResourceSpecType for ServiceSpec {
 
     fn validate(&self) -> Result<(), String> {
         if self.unit.is_empty()
+            || self.unit.starts_with('-')
             || self.unit.len() > 255
             || !self
                 .unit
@@ -580,6 +581,16 @@ mod tests {
         });
         assert!(ResourceSpec::decode(ResourceKind::Network, &valid).is_ok());
         assert!(ResourceSpec::decode(ResourceKind::Service, &valid).is_err());
+    }
+
+    #[test]
+    fn service_spec_rejects_option_like_unit_names() {
+        let spec = serde_json::json!({
+            "unit": "--help.service",
+            "enabled": false,
+            "state": "stopped"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Service, &spec).is_err());
     }
 
     #[test]
