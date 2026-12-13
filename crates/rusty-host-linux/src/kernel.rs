@@ -66,7 +66,6 @@ impl LinuxHost {
                 "show",
                 "--property=LoadState",
                 "--property=InvocationID",
-                "--",
                 unit,
             ],
             std::time::Duration::from_secs(3),
