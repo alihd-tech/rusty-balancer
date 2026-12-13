@@ -374,8 +374,8 @@ impl ResourceSpecType for ProcessSpec {
         if self.args.len() > 256 || self.environment.len() > 128 {
             return Err("process arguments or environment exceed the supported entry limit".into());
         }
-        if self.args.iter().any(|value| value.contains('\\0'))
-            || self.environment.values().any(|value| value.contains('\\0'))
+        if self.args.iter().any(|value| value.contains('\0'))
+            || self.environment.values().any(|value| value.contains('\0'))
         {
             return Err("process arguments and environment values must not contain NUL bytes".into());
         }
