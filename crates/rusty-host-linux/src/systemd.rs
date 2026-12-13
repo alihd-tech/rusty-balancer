@@ -403,8 +403,7 @@ fn build_systemd_run_args(
     args.push(OsString::from("--"));
     args.push(spec.executable.as_os_str().to_os_string());
     args.extend(spec.args.iter().map(|arg| OsString::from(arg.as_str())));
-    
-        Ok(args)
+    Ok(args)
 }
 
 impl SystemdProcessExecutor for SystemdCommandExecutor {
@@ -1018,12 +1017,7 @@ mod tests {
             state: ProcessState::Running,
             restart_policy: RestartPolicy::Never,
         };
-        let args = build_systemd_run_args(
-            "rusty-process-test.service",
-            &spec,
-            "abc123",
-        )
-        .unwrap();
+        let args = build_systemd_run_args("rusty-process-test.service", &spec, "abc123").unwrap();
         let args = args
             .iter()
             .map(|value| value.to_string_lossy().into_owned())
@@ -1040,7 +1034,10 @@ mod tests {
         assert!(args.contains(&"--property=CPUQuota=150%".into()));
         assert!(args.contains(&"--property=TasksMax=128".into()));
         assert!(args.contains(&"--setenv=TOKEN=value with spaces".into()));
-        assert_eq!(args.last().map(String::as_str), Some("60; not shell syntax"));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("60; not shell syntax")
+        );
     }
     #[test]
     fn refuses_non_persistent_enablement_transitions() {
