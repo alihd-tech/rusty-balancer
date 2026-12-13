@@ -584,6 +584,16 @@ mod tests {
     }
 
     #[test]
+    fn service_spec_rejects_option_like_unit_names() {
+        let spec = serde_json::json!({
+            "unit": "--help.service",
+            "enabled": false,
+            "state": "stopped"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Service, &spec).is_err());
+    }
+
+    #[test]
     fn process_spec_requires_absolute_executable_and_rejects_shell_field() {
         let relative = serde_json::json!({
             "executable": "bin/server",
