@@ -34,7 +34,7 @@ The Linux adapter performs read-only inspection of procfs, sysfs, and the system
 
 An effective Linux capability bit is scoped to the current process and its user namespace. It is not proof that an operation against a particular host or network namespace will succeed. Concrete handlers must still validate target ownership, namespace context, and operation-specific permissions immediately before acting.
 
-The runtime refreshes host evidence before each reconciliation. A failed refresh yields unknown evidence, so the capability gate denies operations that depend on it. Handler availability is separately reported as `available`, `unsupported`, `unavailable`, or `degraded`; this inventory does not grant authorization. The default CLI registers the typed systemd service provider but uses ReadOnlyAuthorizer. The provider's can_apply/can_rollback declarations describe implementation support, not permission; the standalone CLI denies every Apply and Rollback request.
+The runtime refreshes host evidence before each reconciliation. A failed refresh yields unknown evidence, so the capability gate denies operations that depend on it. Handler availability is separately reported as `available`, `unsupported`, `unavailable`, or `degraded`; this inventory does not grant authorization. The default CLI registers typed systemd service and process providers but uses ReadOnlyAuthorizer. The provider's can_apply/can_rollback declarations describe implementation support, not permission; the standalone CLI denies every Apply and Rollback request.
 
 ## Target-scoped execution context and revalidation
 
@@ -103,7 +103,7 @@ The two readiness domains are intentionally independent. A reverse proxy can be 
 
 ## Resource-handler and privilege boundary
 
-The standalone CLI constructs the Linux provider registry and uses ReadOnlyAuthorizer. The systemd provider can observe and implement typed service transitions, but the default authorizer denies Apply and Rollback. Provider capability is not execution authority. Legacy snapshots remain readable, but older untyped resource payloads are not silently reinterpreted. If a stored desired specification fails the typed schema, recovery reports the resource as failed and retains the original snapshot; an explicit schema migration is required before that resource can be reconciled.
+The standalone CLI constructs the Linux provider registry and uses ReadOnlyAuthorizer. The service and process providers can observe and implement their typed transitions, but the default authorizer denies Apply and Rollback. Provider capability is not execution authority. Legacy snapshots remain readable, but older untyped resource payloads are not silently reinterpreted. If a stored desired specification fails the typed schema, recovery reports the resource as failed and retains the original snapshot; an explicit schema migration is required before that resource can be reconciled.
 
 Each resource kind has a strict schema-v1 specification with unknown-field rejection:
 
