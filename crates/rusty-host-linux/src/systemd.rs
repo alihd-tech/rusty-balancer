@@ -672,6 +672,21 @@ mod tests {
     }
 
     #[test]
+    fn refuses_non_persistent_enablement_transitions() {
+        let handler = SystemdServiceHandler::default();
+        let desired = desired(ServiceState::Stopped, false);
+        let mut before = observed(&desired, true, false);
+        before.attributes.insert(
+            "unit_file_state".into(),
+            Value::String("enabled-runtime".into()),
+        );
+
+        let error = handler.plan(&desired, Some(&before)).unwrap_err();
+
+        assert!(error.to_string().contains("reversible enable/disable"));
+    }
+
+    #[test]
     fn plan_binds_service_operations_to_the_exact_systemd_unit() {
         let handler = SystemdServiceHandler::default();
         let desired = desired(ServiceState::Running, true);
