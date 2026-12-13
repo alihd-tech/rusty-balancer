@@ -882,7 +882,7 @@ fn bounded_stderr(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusty_runtime::{ExecutionPrincipal, OperationAction, ResourceId};
+    use rusty_runtime::{ExecutionPrincipal, OperationAction, ProcessState, ResourceId};
     use std::sync::Mutex;
 
     #[derive(Default)]
