@@ -27,7 +27,7 @@ The project is organized as a 13-crate Rust workspace. Its networking data plane
 | HTTP/3 | Optional QUIC ingress using the shared HTTPS application router (experimental; manual certificates) |
 | Management | Optional loopback-only bearer-token API for status, health, metrics, configuration generations, rollback, and cache operations |
 | Operations | Graceful shutdown, structured logs, Prometheus-format metrics, Docker Compose and systemd examples |
-| Host runtime | Versioned recovery, Linux host inspection, target revalidation, and a typed systemd service provider behind an authorization boundary |
+| Host runtime | Versioned recovery, Linux host inspection, target revalidation, typed systemd service and non-root process providers behind an authorization boundary |
 
 ## Architecture
 
@@ -125,7 +125,7 @@ flowchart TB
 | `balancer-transport` | TCP forwarding, TLS SNI passthrough, PROXY protocol v1 output, and UDP sessions |
 | `balancer-http3` | QUIC/HTTP/3 ingress adapter that dispatches through the shared HTTPS router |
 | `rusty-runtime` | Typed desired-state schemas, handler registry, authorization/execution contracts, versioned persistence, reconciliation, recovery, and lifecycle reporting |
-| `rusty-host-linux` | Linux identity, capability discovery, target revalidation, bounded command execution, and typed systemd service lifecycle provider |
+| `rusty-host-linux` | Linux identity, capability discovery, target revalidation, bounded command execution, systemd service lifecycle, and systemd-managed native process providers |
 
 ## Quick start
 
@@ -154,7 +154,7 @@ Start the service:
 cargo run --locked -p rusty-balancer -- serve
 ```
 
-The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams. Startup also inspects Linux host identity and recovers the versioned runtime state at `state/runtime.json` before binding listeners. The standalone CLI registers the typed systemd service provider but uses a read-only execution authorizer. The provider advertises its implementation capabilities, while the CLI still denies Apply and Rollback. Resource schemas and provider registration never grant host execution authority.
+The default configuration listens on `127.0.0.1:8080`, serves the example site at `/`, and routes `/api` to two local upstreams. Startup also inspects Linux host identity and recovers the versioned runtime state at `state/runtime.json` before binding listeners. The standalone CLI registers typed systemd service and process providers but uses a read-only execution authorizer. The provider advertises its implementation capabilities, while the CLI still denies Apply and Rollback. Resource schemas and provider registration never grant host execution authority.
 
 In separate terminals, start the example upstreams:
 
