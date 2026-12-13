@@ -12,7 +12,7 @@ mod tests {
     use rusty_runtime::ResourceKind;
 
     #[test]
-    fn production_registry_exposes_only_the_reviewed_systemd_provider() {
+    fn production_registry_exposes_only_the_reviewed_systemd_providers() {
         let registry = registry();
         assert_eq!(registry.len(), 2);
         assert!(registry.contains(ResourceKind::Service));
