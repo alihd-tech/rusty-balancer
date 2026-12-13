@@ -53,7 +53,6 @@ impl SystemdProcessHandler {
     ) -> Result<ObservedResource, HandlerError> {
         let mut attributes = BTreeMap::new();
         attributes.insert("unit".into(), Value::String(unit.into()));
-        attributes.insert("config_fingerprint".into(), Value::String(config_fingerprint.into()));
 
         let (actual_state, healthy, description, actual_fingerprint) = match state {
             None => {
@@ -110,10 +109,16 @@ impl SystemdProcessHandler {
             }
             .into()),
         );
+        let actual_config_fingerprint = description
+            .as_deref()
+            .and_then(|value| value.strip_prefix(PROCESS_DESCRIPTION_PREFIX));
         attributes.insert(
-            "unit_exists".into(),
-            Value::Bool(description.is_some()),
+            "config_fingerprint".into(),
+            actual_config_fingerprint
+                .map(|value| Value::String(value.into()))
+                .unwrap_or(Value::Null),
         );
+        attributes.insert("unit_exists".into(), Value::Bool(description.is_some()));
         attributes.insert(
             "description".into(),
             description.map(Value::String).unwrap_or(Value::Null),
@@ -349,16 +354,15 @@ impl TypedResourceHandler for SystemdProcessHandler {
             let executor = Arc::clone(&self.executor);
             tokio::task::spawn_blocking(move || {
                 let current_state = executor.inspect(&unit)?;
-                let current = Self::observed(
-                    &desired,
-                    &unit,
-                    &config_fingerprint,
-                    current_state.clone(),
-                )?;
                 if let Some(state) = current_state.as_ref() {
                     if state.description != Self::expected_description(&config_fingerprint) {
                         return Err(HandlerError::new(
                             "systemd process unit ownership changed; refusing rollback",
+                        ));
+                    }
+                    if !matches!(state.active_state.as_str(), "active" | "inactive") {
+                        return Err(HandlerError::new(
+                            "systemd process unit is not in a stable state for rollback",
                         ));
                     }
                 }
@@ -392,12 +396,9 @@ impl TypedResourceHandler for SystemdProcessHandler {
                     (ProcessState::Stopped, Some(state)) if state.active_state == "inactive" => {
                         Ok(())
                     }
-                    _ => {
-                        let _ = current;
-                        Err(HandlerError::new(
-                            "managed process changed outside this operation; refusing rollback",
-                        ))
-                    }
+                    _ => Err(HandlerError::new(
+                        "managed process changed outside this operation; refusing rollback",
+                    )),
                 }
             })
             .await
@@ -419,8 +420,6 @@ mod tests {
         units: Mutex<BTreeMap<String, SystemdUnitState>>,
         actions: Mutex<Vec<String>>,
     }
-
-    impl rusty_runtime::handler::SystemdPlaceholder for FakeProcessExecutor {}
 
     impl crate::systemd::SystemdExecutor for FakeProcessExecutor {
         fn inspect(&self, unit: &str) -> Result<Option<SystemdUnitState>, HandlerError> {
