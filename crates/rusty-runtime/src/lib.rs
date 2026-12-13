@@ -18,7 +18,8 @@ pub use handler::{
 };
 pub use host::{
     CapabilityCheck, CapabilityState, HostCapabilityEvidence, HostCapabilityGate,
-    HostCapabilitySnapshot, HostIdentity, HostInspector,
+    HostCapabilitySnapshot, HostExecutionContext, HostIdentity, HostInspector, NamespaceIdentity,
+    TargetIdentity, TargetScope, TargetValidation, TargetValidationState,
 };
 pub use lifecycle::{
     HandlerAvailability, HandlerAvailabilityState, RecoverySummary, RuntimeBootstrapError,
@@ -26,8 +27,8 @@ pub use lifecycle::{
 };
 pub use model::{
     AddressFamily, DesiredResource, FirewallAction, FirewallPolicySpec, FirewallRule,
-    LoadBalancingAlgorithm, NetworkSpec, ObservedResource, ProcessSpec, ProcessState,
-    ProxyRouteSpec, ResourceId, ResourceKind, ResourceSpec, ResourceSpecType,
+    LoadBalancingAlgorithm, NetworkSpec, ObservedResource, ProcessSandbox, ProcessSpec,
+    ProcessState, ProxyRouteSpec, ResourceId, ResourceKind, ResourceSpec, ResourceSpecType,
     ResourceValidationError, RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue, RuntimeSnapshot,
     ServiceSpec, ServiceState, TransportProtocol, TypedDesiredResource,
 };

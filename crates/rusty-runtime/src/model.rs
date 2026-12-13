@@ -283,16 +283,17 @@ impl ResourceSpecType for ServiceSpec {
     const KIND: ResourceKind = ResourceKind::Service;
 
     fn validate(&self) -> Result<(), String> {
-        if self.unit.is_empty()
+        let service_name = self.unit.strip_suffix(".service");
+        if self.unit.starts_with('-')
             || self.unit.len() > 255
             || !self
                 .unit
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_.@:-".contains(&byte))
+            || service_name.is_none()
+            || service_name.is_some_and(|name| name.is_empty() || name.ends_with('@'))
         {
-            return Err(
-                "service unit must be a non-empty unit name without paths or whitespace".into(),
-            );
+            return Err("service unit must be a valid instantiated .service unit name".into());
         }
         Ok(())
     }
@@ -303,6 +304,14 @@ impl ResourceSpecType for ServiceSpec {
 pub enum ProcessState {
     Running,
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessSandbox {
+    #[default]
+    Standard,
+    Hardened,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -322,6 +331,18 @@ pub struct ProcessSpec {
     #[serde(default)]
     pub environment: BTreeMap<String, String>,
     pub working_directory: Option<PathBuf>,
+    #[serde(default)]
+    pub run_as_uid: Option<u32>,
+    #[serde(default)]
+    pub run_as_gid: Option<u32>,
+    #[serde(default)]
+    pub sandbox: ProcessSandbox,
+    #[serde(default)]
+    pub memory_max_bytes: Option<u64>,
+    #[serde(default)]
+    pub cpu_quota_percent: Option<u32>,
+    #[serde(default)]
+    pub tasks_max: Option<u32>,
     pub state: ProcessState,
     pub restart_policy: RestartPolicy,
 }
@@ -350,6 +371,31 @@ impl ResourceSpecType for ProcessSpec {
                 return Err("process working_directory must be an absolute path without parent-directory components".into());
             }
         }
+        if self.run_as_uid == Some(0) || self.run_as_gid == Some(0) {
+            return Err("managed processes must not run as root".into());
+        }
+        if self.run_as_gid.is_some() && self.run_as_uid.is_none() {
+            return Err("process group override requires an explicit non-root run_as_uid".into());
+        }
+        if self.memory_max_bytes == Some(0)
+            || self
+                .memory_max_bytes
+                .is_some_and(|value| value > (1_u64 << 50))
+        {
+            return Err("process memory_max_bytes must be between 1 byte and 1 PiB".into());
+        }
+        if self
+            .cpu_quota_percent
+            .is_some_and(|value| !(1..=10_000).contains(&value))
+        {
+            return Err("process cpu_quota_percent must be between 1 and 10000".into());
+        }
+        if self
+            .tasks_max
+            .is_some_and(|value| !(1..=1_000_000).contains(&value))
+        {
+            return Err("process tasks_max must be between 1 and 1000000".into());
+        }
         for key in self.environment.keys() {
             if key.is_empty()
                 || !key
@@ -362,6 +408,22 @@ impl ResourceSpecType for ProcessSpec {
         }
         if self.args.len() > 256 || self.environment.len() > 128 {
             return Err("process arguments or environment exceed the supported entry limit".into());
+        }
+        if self.args.iter().any(|value| value.contains('\0'))
+            || self.environment.values().any(|value| value.contains('\0'))
+        {
+            return Err(
+                "process arguments and environment values must not contain NUL bytes".into(),
+            );
+        }
+        let payload_bytes = self.args.iter().map(String::len).sum::<usize>()
+            + self
+                .environment
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>();
+        if payload_bytes > 64 * 1024 {
+            return Err("process arguments and environment exceed the 64 KiB payload limit".into());
         }
         Ok(())
     }
@@ -580,6 +642,115 @@ mod tests {
         });
         assert!(ResourceSpec::decode(ResourceKind::Network, &valid).is_ok());
         assert!(ResourceSpec::decode(ResourceKind::Service, &valid).is_err());
+    }
+
+    #[test]
+    fn process_spec_rejects_root_run_as_identity() {
+        let spec = serde_json::json!({
+            "executable": "/usr/bin/worker",
+            "working_directory": null,
+            "run_as_uid": 0,
+            "run_as_gid": null,
+            "state": "running",
+            "restart_policy": "never"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Process, &spec).is_err());
+    }
+
+    #[test]
+    fn service_spec_rejects_non_service_unit_types_and_templates() {
+        for unit in [
+            "nginx.socket",
+            "backup.timer",
+            "multi-user.target",
+            "worker@.service",
+        ] {
+            let spec = serde_json::json!({
+                "unit": unit,
+                "enabled": false,
+                "state": "stopped"
+            });
+            assert!(
+                ResourceSpec::decode(ResourceKind::Service, &spec).is_err(),
+                "{unit}"
+            );
+        }
+
+        let instance = serde_json::json!({
+            "unit": "worker@blue.service",
+            "enabled": false,
+            "state": "stopped"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Service, &instance).is_ok());
+    }
+
+    #[test]
+    fn process_spec_rejects_invalid_resource_limits() {
+        let mut spec = serde_json::json!({
+            "executable": "/usr/bin/worker",
+            "working_directory": null,
+            "run_as_uid": 1000,
+            "run_as_gid": null,
+            "memory_max_bytes": 0,
+            "cpu_quota_percent": 100,
+            "tasks_max": 10,
+            "state": "running",
+            "restart_policy": "never"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Process, &spec).is_err());
+
+        spec["memory_max_bytes"] = serde_json::json!(536870912);
+        spec["cpu_quota_percent"] = serde_json::json!(0);
+        assert!(ResourceSpec::decode(ResourceKind::Process, &spec).is_err());
+
+        spec["cpu_quota_percent"] = serde_json::json!(150);
+        spec["tasks_max"] = serde_json::json!(0);
+        assert!(ResourceSpec::decode(ResourceKind::Process, &spec).is_err());
+
+        spec["tasks_max"] = serde_json::json!(128);
+        assert!(ResourceSpec::decode(ResourceKind::Process, &spec).is_ok());
+    }
+
+    #[test]
+    fn process_spec_defaults_to_standard_sandbox_without_limits() {
+        let spec: ProcessSpec = serde_json::from_value(serde_json::json!({
+            "executable": "/usr/bin/worker",
+            "working_directory": null,
+            "run_as_uid": 1000,
+            "run_as_gid": null,
+            "state": "running",
+            "restart_policy": "never"
+        }))
+        .unwrap();
+
+        assert_eq!(spec.sandbox, ProcessSandbox::Standard);
+        assert_eq!(spec.memory_max_bytes, None);
+        assert_eq!(spec.cpu_quota_percent, None);
+        assert_eq!(spec.tasks_max, None);
+    }
+
+    #[test]
+    fn process_spec_rejects_nul_in_arguments() {
+        let spec = serde_json::json!({
+            "executable": "/usr/bin/worker",
+            "working_directory": null,
+            "run_as_uid": 1000,
+            "run_as_gid": null,
+            "args": ["bad\0arg"],
+            "state": "running",
+            "restart_policy": "never"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Process, &spec).is_err());
+    }
+
+    #[test]
+    fn service_spec_rejects_option_like_unit_names() {
+        let spec = serde_json::json!({
+            "unit": "--help.service",
+            "enabled": false,
+            "state": "stopped"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Service, &spec).is_err());
     }
 
     #[test]

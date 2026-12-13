@@ -4,6 +4,13 @@ Notable project changes are recorded here. Runtime capabilities and operational 
 
 ## Unreleased
 
+### Host execution integrations
+
+- Added bounded, no-shell system command execution for Linux host adapters.
+- Added a typed systemd service provider for observing existing units and reconciling enabled/running state with post-operation verification and rollback contracts.
+- Added a systemd-managed native process provider with explicit non-root UID/GID, argv-only launch, restart policy, ownership fingerprinting, and rollback.
+- Added authoritative systemd unit target revalidation and registered the provider in the standalone runtime while retaining the read-only default authorization policy.
+
 ## 1.2.0
 
 ### Native operator CLI

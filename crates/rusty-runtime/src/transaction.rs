@@ -1,4 +1,7 @@
-use crate::model::{ObservedResource, ResourceId, ResourceKind};
+use crate::{
+    host::{HostExecutionContext, TargetIdentity},
+    model::{ObservedResource, ResourceId, ResourceKind},
+};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -35,6 +38,10 @@ pub struct OperationAuthorization {
     pub policy_id: String,
     pub action: OperationAction,
     pub granted_unix_ms: u128,
+    #[serde(default)]
+    pub target_fingerprint: Option<String>,
+    #[serde(default)]
+    pub host_fingerprint: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -43,6 +50,12 @@ pub struct OperationPlanRecord {
     pub reversible: bool,
     #[serde(default)]
     pub required_host_capabilities: Vec<String>,
+    /// Missing target data is retained for legacy snapshots but is never
+    /// sufficient to resume a mutating operation.
+    #[serde(default)]
+    pub target: Option<TargetIdentity>,
+    #[serde(default)]
+    pub host_context: Option<HostExecutionContext>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,5 +220,27 @@ mod tests {
         assert!(operation.before.is_none());
         assert!(!operation.rollback_allowed);
         assert!(operation.plan.is_none());
+    }
+
+    #[test]
+    fn legacy_operation_plan_and_authorization_default_target_bindings_to_none() {
+        let plan: OperationPlanRecord = serde_json::from_value(serde_json::json!({
+            "summary": "legacy operation plan",
+            "reversible": true,
+            "required_host_capabilities": []
+        }))
+        .unwrap();
+        assert!(plan.target.is_none());
+        assert!(plan.host_context.is_none());
+
+        let authorization: OperationAuthorization = serde_json::from_value(serde_json::json!({
+            "principal_id": "system:runtime",
+            "policy_id": "runtime.read_only",
+            "action": "observe",
+            "granted_unix_ms": 1
+        }))
+        .unwrap();
+        assert!(authorization.target_fingerprint.is_none());
+        assert!(authorization.host_fingerprint.is_none());
     }
 }

@@ -1,11 +1,17 @@
-//! Linux host inspection adapter.
+//! Linux host inspection and typed integration providers.
 //!
-//! Mutating operations are intentionally not exposed until their netlink,
-//! nftables transaction, authorization, and rollback contracts are implemented.
+//! Host changes are exposed only through narrow resource handlers and remain
+//! subject to the runtime's caller-supplied authorization policy. No generic
+//! shell or arbitrary command handler is registered.
 
 pub mod cgroups;
+mod command;
 pub mod kernel;
 pub mod namespaces;
 pub mod network;
+pub mod process;
+pub mod providers;
+pub mod systemd;
 
 pub use kernel::{HostCapabilities, LinuxHost};
+pub use providers::registry;
