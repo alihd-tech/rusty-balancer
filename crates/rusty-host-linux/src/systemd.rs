@@ -5,12 +5,7 @@ use rusty_runtime::{
     TargetIdentity, TargetScope, TypedDesiredResource, TypedResourceHandler,
 };
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 const SYSTEMD_CAPABILITY: &str = "host.linux.service_manager.systemd";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -79,23 +74,12 @@ impl SystemdCommandExecutor {
     }
 
     fn invoke(&self, args: &[&str]) -> Result<command::CommandOutput, HandlerError> {
-        command::run(
-            &self.systemctl_path,
-            args,
-            self.timeout,
-            MAX_COMMAND_OUTPUT,
-        )
-        .map_err(|error| HandlerError::new(format!("systemctl execution failed: {error}")))
+        command::run(&self.systemctl_path, args, self.timeout, MAX_COMMAND_OUTPUT)
+            .map_err(|error| HandlerError::new(format!("systemctl execution failed: {error}")))
     }
 
     fn action(&self, action: &str, unit: &str) -> Result<(), HandlerError> {
-        let output = self.invoke(&[
-            "--system",
-            "--no-pager",
-            "--no-ask-password",
-            action,
-            unit,
-        ])?;
+        let output = self.invoke(&["--system", "--no-pager", "--no-ask-password", action, unit])?;
         if output.status.success() {
             Ok(())
         } else {
@@ -134,7 +118,10 @@ impl SystemdExecutor for SystemdCommandExecutor {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            if properties.insert(key.to_owned(), value.to_owned()).is_some() {
+            if properties
+                .insert(key.to_owned(), value.to_owned())
+                .is_some()
+            {
                 return Err(HandlerError::new(
                     "systemd returned duplicate unit properties",
                 ));
@@ -159,10 +146,7 @@ impl SystemdExecutor for SystemdCommandExecutor {
             load_state,
             active_state: required_property(&properties, "ActiveState")?,
             sub_state: properties.get("SubState").cloned().unwrap_or_default(),
-            unit_file_state: properties
-                .get("UnitFileState")
-                .cloned()
-                .unwrap_or_default(),
+            unit_file_state: properties.get("UnitFileState").cloned().unwrap_or_default(),
             invocation_id,
         }))
     }
@@ -230,8 +214,9 @@ impl SystemdServiceHandler {
             enabled,
             state: service_state,
         };
-        let spec = serde_json::to_value(&actual)
-            .map_err(|error| HandlerError::new(format!("encode observed service state: {error}")))?;
+        let spec = serde_json::to_value(&actual).map_err(|error| {
+            HandlerError::new(format!("encode observed service state: {error}"))
+        })?;
         let mut attributes = BTreeMap::new();
         attributes.insert("unit".into(), Value::String(desired.spec.unit.clone()));
         attributes.insert("enabled".into(), Value::Bool(enabled));
@@ -335,8 +320,7 @@ impl TypedResourceHandler for SystemdServiceHandler {
                 "observed service identity or health does not match the desired resource",
             ));
         }
-        if before.attributes.get("unit").and_then(Value::as_str)
-            != Some(desired.spec.unit.as_str())
+        if before.attributes.get("unit").and_then(Value::as_str) != Some(desired.spec.unit.as_str())
         {
             return Err(HandlerError::new(
                 "observed systemd unit does not match the desired unit",
@@ -360,8 +344,7 @@ impl TypedResourceHandler for SystemdServiceHandler {
             .get("enabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if desired.spec.enabled != was_enabled
-            && !matches!(unit_file_state, "enabled" | "disabled")
+        if desired.spec.enabled != was_enabled && !matches!(unit_file_state, "enabled" | "disabled")
         {
             return Err(HandlerError::new(format!(
                 "systemd unit-file state {unit_file_state} does not support a reversible enable/disable transition"
@@ -493,8 +476,7 @@ fn required_property(
 }
 
 fn bounded_stderr(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(&stderr[..stderr.len().min(512)])
-        .replace(['\r', '\n'], " ")
+    String::from_utf8_lossy(&stderr[..stderr.len().min(512)]).replace(['\r', '\n'], " ")
 }
 
 #[cfg(test)]
@@ -515,10 +497,10 @@ mod tests {
         }
 
         fn set_enabled(&self, unit: &str, enabled: bool) -> Result<(), HandlerError> {
-            self.actions
-                .lock()
-                .unwrap()
-                .push(format!("{}:{unit}", if enabled { "enable" } else { "disable" }));
+            self.actions.lock().unwrap().push(format!(
+                "{}:{unit}",
+                if enabled { "enable" } else { "disable" }
+            ));
             if let Some(state) = self.units.lock().unwrap().get_mut(unit) {
                 state.unit_file_state = if enabled { "enabled" } else { "disabled" }.into();
             }
@@ -624,7 +606,10 @@ mod tests {
         let plan = handler.plan(&desired, Some(&before)).unwrap();
         let context = context(&desired);
 
-        handler.apply(&desired, &plan, Some(&before), &context).await.unwrap();
+        handler
+            .apply(&desired, &plan, Some(&before), &context)
+            .await
+            .unwrap();
 
         assert_eq!(
             *fake.actions.lock().unwrap(),
@@ -638,14 +623,17 @@ mod tests {
         let handler = SystemdServiceHandler::new(fake.clone());
         let desired = desired(ServiceState::Running, true);
         let before = observed(&desired, false, false);
-        fake.units.lock().unwrap().insert(
-            "nginx.service".into(),
-            state(false, true),
-        );
+        fake.units
+            .lock()
+            .unwrap()
+            .insert("nginx.service".into(), state(false, true));
         let plan = handler.plan(&desired, Some(&before)).unwrap();
         let context = context(&desired);
 
-        let error = handler.apply(&desired, &plan, Some(&before), &context).await.unwrap_err();
+        let error = handler
+            .apply(&desired, &plan, Some(&before), &context)
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains("changed after planning"));
         assert!(fake.actions.lock().unwrap().is_empty());
@@ -663,7 +651,10 @@ mod tests {
             .insert("nginx.service".into(), state(true, true));
         let context = context(&desired);
 
-        handler.rollback(&desired, Some(&before), &context).await.unwrap();
+        handler
+            .rollback(&desired, Some(&before), &context)
+            .await
+            .unwrap();
 
         assert_eq!(
             *fake.actions.lock().unwrap(),
@@ -706,10 +697,9 @@ mod tests {
         let handler = SystemdServiceHandler::default();
         let desired = desired(ServiceState::Stopped, true);
         let mut before = observed(&desired, false, false);
-        before.attributes.insert(
-            "unit_file_state".into(),
-            Value::String("static".into()),
-        );
+        before
+            .attributes
+            .insert("unit_file_state".into(), Value::String("static".into()));
 
         let error = handler.plan(&desired, Some(&before)).unwrap_err();
 
