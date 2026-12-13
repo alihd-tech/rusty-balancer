@@ -360,15 +360,11 @@ impl TypedResourceHandler for SystemdServiceHandler {
             .get("enabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if desired.spec.enabled
-            && !was_enabled
-            && matches!(
-                unit_file_state,
-                "static" | "indirect" | "generated" | "transient" | "masked"
-            )
+        if desired.spec.enabled != was_enabled
+            && !matches!(unit_file_state, "enabled" | "disabled")
         {
             return Err(HandlerError::new(format!(
-                "systemd unit cannot be enabled from unit-file state {unit_file_state}"
+                "systemd unit-file state {unit_file_state} does not support a reversible enable/disable transition"
             )));
         }
 
