@@ -623,7 +623,7 @@ mod tests {
             "working_directory": null,
             "run_as_uid": 1000,
             "run_as_gid": null,
-            "args": ["bad\\u0000arg"],
+            "args": ["bad\u0000arg"],
             "state": "running",
             "restart_policy": "never"
         });
