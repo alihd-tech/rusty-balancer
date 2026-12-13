@@ -684,6 +684,51 @@ mod tests {
         fake
     }
 
+    #[test]
+    fn transient_process_launch_uses_bounded_argv_and_explicit_non_root_user() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!(
+            "rusty-systemd-run-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let script = root.join("systemd-run");
+        let log = root.join("argv.txt");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\\nprintf '%s\\\\n' \\\"$@\\\" > '{}'\\n", log.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let executor = SystemdCommandExecutor::with_paths("/usr/bin/systemctl", &script);
+        let spec = ProcessSpec {
+            executable: "/usr/bin/sleep".into(),
+            args: vec!["60; not shell syntax".into()],
+            environment: BTreeMap::from([("TOKEN".into(), "value with spaces".into())]),
+            working_directory: None,
+            run_as_uid: Some(1000),
+            run_as_gid: Some(1000),
+            state: ProcessState::Running,
+            restart_policy: RestartPolicy::Never,
+        };
+        executor
+            .start_process("rusty-process-test.service", &spec, "abc123")
+            .unwrap();
+
+        let output = fs::read_to_string(&log).unwrap();
+        assert!(output.contains("--property=User=1000"));
+        assert!(output.contains("--property=Group=1000"));
+        assert!(output.contains("--setenv=TOKEN=value with spaces"));
+        assert!(output.contains("60; not shell syntax"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn observes_service_state_without_exposing_arbitrary_commands() {
         let fake = fake();
