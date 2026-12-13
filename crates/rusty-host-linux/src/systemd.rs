@@ -1007,13 +1007,15 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         let script = root.join("systemd-run");
+        let temporary_script = root.join("systemd-run.tmp");
         let log = root.join("argv.txt");
         fs::write(
-            &script,
+            &temporary_script,
             format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
         )
         .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&temporary_script, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::rename(&temporary_script, &script).unwrap();
 
         let executor = SystemdCommandExecutor::with_paths("/usr/bin/systemctl", &script);
         let spec = ProcessSpec {
