@@ -297,6 +297,7 @@ impl TargetScope {
                 invocation_id,
             } => {
                 if unit.is_empty()
+                    || unit.starts_with('-')
                     || unit.len() > 255
                     || unit.contains('/')
                     || unit.chars().any(char::is_whitespace)
