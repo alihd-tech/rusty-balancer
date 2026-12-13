@@ -9,7 +9,8 @@ This document distinguishes provider code that exists in Rusty Balancer from int
 | Linux host identity | Kernel release, boot identity, namespace identity, cgroup membership | Observation only |
 | Linux capability evidence | procfs/sysfs evidence with available, unavailable, unknown and degraded states | No privileged probes |
 | Target revalidation | Host, network interface, process, cgroup and systemd unit identities | Unknown evidence fails closed |
-| systemd services | Observe existing unit state; enable/disable; start/stop; post-operation observation and rollback contract | Linux/systemd only; does not create or edit unit files |\n| systemd-managed processes | Transient unit launch; explicit non-root UID and optional GID; argv/environment/working directory; restart policy; stop/start; ownership fingerprint and rollback | Requires executable systemd-run and system manager; process configuration is immutable for one resource identity; inline environment values are not a secret store |
+| systemd services | Observe existing unit state; enable/disable; start/stop; post-operation observation and rollback contract | Linux/systemd only; does not create or edit unit files |
+| systemd-managed processes | Transient unit launch; explicit non-root UID and optional GID; argv/environment/working directory; restart policy; stop/start; ownership fingerprint and rollback | Requires executable systemd-run and system manager; process configuration is immutable for one resource identity; inline environment values are not a secret store |
 | Command execution | Fixed executable plus argument vector, timeout, bounded output, no shell | Internal adapter primitive, not a public command capability |
 | Runtime admission | Typed handlers, host capability gate, target binding, principal/action authorization, operation journal | Standalone CLI uses ReadOnlyAuthorizer |
 
