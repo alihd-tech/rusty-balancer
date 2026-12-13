@@ -96,7 +96,7 @@ The two readiness domains are intentionally independent. A reverse proxy can be 
 
 ## Resource-handler and privilege boundary
 
-The standalone CLI constructs an empty ResourceHandlerRegistry and uses ReadOnlyAuthorizer. The authorizer permits observation and denies Apply and Rollback. No concrete host-mutating handler is registered. Legacy snapshots remain readable, but older untyped resource payloads are not silently reinterpreted. If a stored desired specification fails the typed schema, recovery reports the resource as failed and retains the original snapshot; an explicit schema migration is required before that resource can be reconciled.
+The standalone CLI constructs the Linux provider registry and uses ReadOnlyAuthorizer. The systemd provider can observe and implement typed service transitions, but the default authorizer denies Apply and Rollback. Provider capability is not execution authority. Legacy snapshots remain readable, but older untyped resource payloads are not silently reinterpreted. If a stored desired specification fails the typed schema, recovery reports the resource as failed and retains the original snapshot; an explicit schema migration is required before that resource can be reconciled.
 
 Each resource kind has a strict schema-v1 specification with unknown-field rejection:
 
@@ -150,7 +150,7 @@ The Linux adapter currently provides read-only host inspection and a narrowly sc
 - Host boot ID and current namespace-set identity.
 - Network-interface ifindex and cgroup filesystem identity revalidation.
 - nftables kernel-module availability detection.
-- Systemd unit targets are reported as unknown until an authoritative active-invocation source is integrated.
+- Systemd unit targets are revalidated through the system manager. The stable target is the unit identity; an optional invocation ID is checked when the caller binds to a specific service invocation.
 
 The runtime-owned HostInspector contract exposes platform identity, a host-independent execution-context snapshot, and target revalidation outcomes. Linux-specific procfs/sysfs details remain in the adapter rather than leaking into the host-independent runtime. These operations do not mutate host networking, firewall, namespaces, or cgroups.
 
