@@ -604,6 +604,33 @@ mod tests {
     }
 
     #[test]
+    fn process_spec_rejects_root_run_as_identity() {
+        let spec = serde_json::json!({
+            "executable": "/usr/bin/worker",
+            "working_directory": null,
+            "run_as_uid": 0,
+            "run_as_gid": null,
+            "state": "running",
+            "restart_policy": "never"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Process, &spec).is_err());
+    }
+
+    #[test]
+    fn process_spec_rejects_nul_in_arguments() {
+        let spec = serde_json::json!({
+            "executable": "/usr/bin/worker",
+            "working_directory": null,
+            "run_as_uid": 1000,
+            "run_as_gid": null,
+            "args": ["bad\\u0000arg"],
+            "state": "running",
+            "restart_policy": "never"
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Process, &spec).is_err());
+    }
+
+    #[test]
     fn service_spec_rejects_option_like_unit_names() {
         let spec = serde_json::json!({
             "unit": "--help.service",
