@@ -281,19 +281,6 @@ impl SystemdServiceHandler {
         Ok((enabled, running))
     }
 
-    async fn execute_change(
-        executor: Arc<dyn SystemdExecutor>,
-        unit: String,
-        enabled: bool,
-        running: bool,
-    ) -> Result<(), HandlerError> {
-        tokio::task::spawn_blocking(move || {
-            executor.set_enabled(&unit, enabled)?;
-            executor.set_running(&unit, running)
-        })
-        .await
-        .map_err(|error| HandlerError::new(format!("systemd task failed: {error}")))?
-    }
 }
 
 impl TypedResourceHandler for SystemdServiceHandler {
@@ -338,7 +325,7 @@ impl TypedResourceHandler for SystemdServiceHandler {
                 "systemd service units must already exist; this provider does not create unit files",
             )
         })?;
-        if before.id != desired.id || before.kind != ResourceKind::Service {
+        if before.id != desired.id || before.kind != ResourceKind::Service || !before.healthy {
             return Err(HandlerError::new(
                 "observed service identity does not match the desired resource",
             ));
@@ -416,10 +403,21 @@ impl TypedResourceHandler for SystemdServiceHandler {
             })?;
             let (was_enabled, was_running) = Self::previous_state(before)?;
             let unit = desired.spec.unit.clone();
+            let desired = desired.clone();
+            let expected_before = before.fingerprint.clone();
             let executor = Arc::clone(&self.executor);
             let enabled = desired.spec.enabled;
             let running = desired.spec.state == ServiceState::Running;
             tokio::task::spawn_blocking(move || {
+                let current = executor
+                    .inspect(&unit)?
+                    .ok_or_else(|| HandlerError::new("systemd unit disappeared before apply"))?;
+                let current = Self::observed(&desired, current)?;
+                if current.fingerprint != expected_before {
+                    return Err(HandlerError::new(
+                        "systemd unit state changed after planning; refusing to overwrite a concurrent change",
+                    ));
+                }
                 if was_enabled != enabled {
                     executor.set_enabled(&unit, enabled)?;
                 }
@@ -445,14 +443,40 @@ impl TypedResourceHandler for SystemdServiceHandler {
             let before = before.ok_or_else(|| {
                 HandlerError::new("systemd rollback requires a captured pre-change state")
             })?;
-            let (enabled, running) = Self::previous_state(before)?;
-            Self::execute_change(
-                Arc::clone(&self.executor),
-                desired.spec.unit.clone(),
-                enabled,
-                running,
-            )
+            let (before_enabled, before_running) = Self::previous_state(before)?;
+            let unit = desired.spec.unit.clone();
+            let desired = desired.clone();
+            let before_fingerprint = before.fingerprint.clone();
+            let before_enabled = before_enabled;
+            let before_running = before_running;
+            let desired_enabled = desired.spec.enabled;
+            let desired_running = desired.spec.state == ServiceState::Running;
+            let executor = Arc::clone(&self.executor);
+            tokio::task::spawn_blocking(move || {
+                let current = executor
+                    .inspect(&unit)?
+                    .ok_or_else(|| HandlerError::new("systemd unit disappeared before rollback"))?;
+                let current = Self::observed(&desired, current)?;
+                let (current_enabled, current_running) = Self::previous_state(&current)?;
+                let state_is_known_partial = (current_enabled == before_enabled
+                    || current_enabled == desired_enabled)
+                    && (current_running == before_running || current_running == desired_running);
+                if current.fingerprint != before_fingerprint && !state_is_known_partial {
+                    return Err(HandlerError::new(
+                        "systemd unit changed outside this operation; refusing to overwrite concurrent state during rollback",
+                    ));
+                }
+                if current_enabled != before_enabled {
+                    executor.set_enabled(&unit, before_enabled)?;
+                }
+                if current_running != before_running {
+                    executor.set_running(&unit, before_running)?;
+                }
+                Ok::<(), HandlerError>(())
+            })
             .await
+            .map_err(|error| HandlerError::new(format!("systemd rollback task failed: {error}")))??;
+            Ok(())
         })
     }
 }
