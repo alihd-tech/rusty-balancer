@@ -7,8 +7,7 @@ use rusty_runtime::{
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -37,7 +36,7 @@ impl SystemdUnitState {
     fn service_state(&self) -> Result<ServiceState, HandlerError> {
         match self.active_state.as_str() {
             "active" => Ok(ServiceState::Running),
-            "inactive" | "failed" => Ok(ServiceState::Stopped),
+            "inactive" => Ok(ServiceState::Stopped),
             other => Err(HandlerError::new(format!(
                 "systemd unit is in a transitional or unsupported state: {other}"
             ))),
@@ -351,6 +350,24 @@ impl TypedResourceHandler for SystemdServiceHandler {
             return Err(HandlerError::new(
                 "observed systemd unit does not match the desired unit",
             ));
+        }
+        let load_state = before.attributes.get("load_state").and_then(Value::as_str).unwrap_or_default();
+        if desired.spec.state == ServiceState::Running && load_state == "masked" {
+            return Err(HandlerError::new("masked systemd units cannot be started"));
+        }
+        let unit_file_state = before
+            .attributes
+            .get("unit_file_state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let was_enabled = before.attributes.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        if desired.spec.enabled
+            && !was_enabled
+            && matches!(unit_file_state, "static" | "indirect" | "generated" | "transient" | "masked")
+        {
+            return Err(HandlerError::new(format!(
+                "systemd unit cannot be enabled from unit-file state {unit_file_state}"
+            )));
         }
 
         let target = TargetIdentity::new(
