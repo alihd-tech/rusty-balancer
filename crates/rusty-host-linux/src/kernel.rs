@@ -878,7 +878,7 @@ mod tests {
         let systemctl = root.join("systemctl");
         std::fs::write(
             &systemctl,
-            "#!/bin/sh\\nprintf 'LoadState=loaded\\\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\\\n'\\n",
+            "#!/bin/sh\nprintf 'LoadState=loaded\\nInvocationID=01234567-89ab-cdef-0123-456789abcdef\\n'\n",
         )
         .unwrap();
         std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -915,8 +915,9 @@ mod tests {
     }
 
     #[test]
-    fn systemd_target_is_unknown_without_authoritative_invocation_evidence() {
+    fn systemd_target_is_unknown_when_the_service_manager_cannot_be_inspected() {
         let (root, host) = execution_fixture("systemd");
+        let host = host.with_systemctl_path(root.join("missing-systemctl"));
         let context = host.inspect_execution_context().unwrap();
         let target = TargetIdentity::new(
             rusty_runtime::model::ResourceKind::Service,
@@ -930,7 +931,7 @@ mod tests {
 
         let result = host.revalidate_target(&target, &context);
         assert_eq!(result.state, rusty_runtime::TargetValidationState::Unknown);
-        assert!(result.detail.contains("authoritative service-manager"));
+        assert!(result.detail.contains("systemd unit identity"));
 
         std::fs::remove_dir_all(root).unwrap();
     }
