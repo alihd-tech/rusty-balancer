@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     io,
     path::Path,
     process::{Command, ExitStatus, Stdio},
@@ -19,6 +20,18 @@ pub struct CommandOutput {
 pub fn run(
     program: &Path,
     args: &[&str],
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> io::Result<CommandOutput> {
+    let owned_args = args.iter().map(OsString::from).collect::<Vec<_>>();
+    run_os(program, &owned_args, timeout, max_output_bytes)
+}
+
+/// Run a fixed executable with owned arguments that may contain arbitrary
+/// non-NUL process arguments or environment values. No shell is involved.
+pub fn run_os(
+    program: &Path,
+    args: &[OsString],
     timeout: Duration,
     max_output_bytes: usize,
 ) -> io::Result<CommandOutput> {
