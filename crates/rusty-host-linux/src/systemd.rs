@@ -703,6 +703,6 @@ mod tests {
 
         let error = handler.plan(&desired, Some(&before)).unwrap_err();
 
-        assert!(error.to_string().contains("cannot be enabled"));
+        assert!(error.to_string().contains("reversible enable/disable"));
     }
 }
