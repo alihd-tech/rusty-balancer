@@ -11,6 +11,16 @@ const SYSTEMD_CAPABILITY: &str = "host.linux.service_manager.systemd";
 const SYSTEMD_RUN_CAPABILITY: &str = "host.linux.process_manager.systemd_run";
 const PROCESS_DESCRIPTION_PREFIX: &str = "rusty-process:";
 
+fn parse_systemd_process_state(active_state: &str) -> Result<ProcessState, HandlerError> {
+    match active_state {
+        "active" => Ok(ProcessState::Running),
+        "inactive" | "failed" => Ok(ProcessState::Stopped),
+        other => Err(HandlerError::new(format!(
+            "managed process unit is in a transitional or unsupported state: {other}"
+        ))),
+    }
+}
+
 pub struct SystemdProcessHandler {
     executor: Arc<dyn SystemdProcessExecutor>,
 }
@@ -70,14 +80,7 @@ impl SystemdProcessHandler {
                         "managed process unit is masked and requires explicit recovery",
                     ));
                 }
-                let actual_state = match state.active_state.as_str() {
-                    "active" => ProcessState::Running,
-                    "inactive" => ProcessState::Stopped,
-                    "failed" => ProcessState::Stopped,
-                    other => return Err(HandlerError::new(format!(
-                        "managed process unit is in a transitional or unsupported state: {other}"
-                    ))),
-                };
+                let actual_state = parse_systemd_process_state(&state.active_state)?;
                 let healthy = state.active_state != "failed";
                 let description = state.description.clone();
                 let description_matches =
