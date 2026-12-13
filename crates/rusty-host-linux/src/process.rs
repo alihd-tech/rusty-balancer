@@ -355,6 +355,17 @@ impl TypedResourceHandler for SystemdProcessHandler {
             let (before_exists, before_state) = Self::previous_state(before)?;
             let unit = Self::unit_name(desired)?;
             let config_fingerprint = Self::config_fingerprint(&desired.spec)?;
+            if before_exists
+                && before
+                    .attributes
+                    .get("config_fingerprint")
+                    .and_then(Value::as_str)
+                    != Some(config_fingerprint.as_str())
+            {
+                return Err(HandlerError::new(
+                    "previous process configuration does not match the rollback target",
+                ));
+            }
             let desired = desired.clone();
             let executor = Arc::clone(&self.executor);
             tokio::task::spawn_blocking(move || {
