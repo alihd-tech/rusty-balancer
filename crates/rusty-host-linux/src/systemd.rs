@@ -722,6 +722,7 @@ mod tests {
             .unwrap();
 
         let output = fs::read_to_string(&log).unwrap();
+        assert!(output.contains("--collect"));
         assert!(output.contains("--property=User=1000"));
         assert!(output.contains("--property=Group=1000"));
         assert!(output.contains("--setenv=TOKEN=value with spaces"));
