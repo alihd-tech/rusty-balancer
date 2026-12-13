@@ -701,7 +701,7 @@ mod tests {
         let log = root.join("argv.txt");
         fs::write(
             &script,
-            format!("#!/bin/sh\\nprintf '%s\\\\n' \\\"$@\\\" > '{}'\\n", log.display()),
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
