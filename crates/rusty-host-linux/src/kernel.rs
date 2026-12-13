@@ -78,7 +78,10 @@ impl LinuxHost {
             ));
         }
         let text = String::from_utf8(output.stdout).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "systemctl returned non-UTF-8 output")
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "systemctl returned non-UTF-8 output",
+            )
         })?;
         let mut load_state = None;
         let mut invocation_id = None;
@@ -86,9 +89,7 @@ impl LinuxHost {
             if let Some((key, value)) = line.split_once('=') {
                 match key {
                     "LoadState" => load_state = Some(value.to_owned()),
-                    "InvocationID" => {
-                        invocation_id = (!value.is_empty()).then(|| value.to_owned())
-                    }
+                    "InvocationID" => invocation_id = (!value.is_empty()).then(|| value.to_owned()),
                     _ => {}
                 }
             }
@@ -504,7 +505,9 @@ impl HostInspector for LinuxHost {
                     .find(|namespace| namespace.kind == "net")
                     .map(|namespace| namespace.inode);
                 if current_net_inode != Some(*namespace_inode) {
-                    return mismatch("network namespace identity no longer matches the target".into());
+                    return mismatch(
+                        "network namespace identity no longer matches the target".into(),
+                    );
                 }
                 let ifindex_path = self.sys_root.join("class/net").join(name).join("ifindex");
                 match std::fs::read_to_string(ifindex_path) {
@@ -519,10 +522,12 @@ impl HostInspector for LinuxHost {
                         )),
                         Err(_) => unknown("network interface ifindex could not be parsed".into()),
                     },
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        mismatch("network interface no longer exists in the target namespace".into())
-                    }
-                    Err(error) => unknown(format!("could not inspect network interface ifindex: {error}")),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => mismatch(
+                        "network interface no longer exists in the target namespace".into(),
+                    ),
+                    Err(error) => unknown(format!(
+                        "could not inspect network interface ifindex: {error}"
+                    )),
                 }
             }
             TargetScope::Process {
@@ -530,28 +535,38 @@ impl HostInspector for LinuxHost {
                 start_time_ticks,
                 namespaces,
             } => {
-                let actual_start = match crate::namespaces::process_start_time_ticks(&self.proc_root, *pid) {
-                    Ok(value) => value,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        return mismatch("target process no longer exists".into())
-                    }
-                    Err(error) => return unknown(format!("could not inspect target process identity: {error}")),
-                };
+                let actual_start =
+                    match crate::namespaces::process_start_time_ticks(&self.proc_root, *pid) {
+                        Ok(value) => value,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            return mismatch("target process no longer exists".into())
+                        }
+                        Err(error) => {
+                            return unknown(format!(
+                                "could not inspect target process identity: {error}"
+                            ))
+                        }
+                    };
                 if actual_start != *start_time_ticks {
                     return mismatch(format!(
                         "PID was reused or process changed: expected start time {start_time_ticks}, found {actual_start}"
                     ));
                 }
-                let actual_namespaces = match crate::namespaces::inspect_process(&self.proc_root, *pid) {
-                    Ok(values) => values
-                        .into_iter()
-                        .map(|namespace| NamespaceIdentity {
-                            kind: namespace.kind,
-                            inode: namespace.inode,
-                        })
-                        .collect::<Vec<_>>(),
-                    Err(error) => return unknown(format!("could not inspect target process namespaces: {error}")),
-                };
+                let actual_namespaces =
+                    match crate::namespaces::inspect_process(&self.proc_root, *pid) {
+                        Ok(values) => values
+                            .into_iter()
+                            .map(|namespace| NamespaceIdentity {
+                                kind: namespace.kind,
+                                inode: namespace.inode,
+                            })
+                            .collect::<Vec<_>>(),
+                        Err(error) => {
+                            return unknown(format!(
+                                "could not inspect target process namespaces: {error}"
+                            ))
+                        }
+                    };
                 if actual_namespaces.as_slice() != namespaces.as_slice() {
                     return mismatch("target process namespace identities changed".into());
                 }
@@ -565,26 +580,24 @@ impl HostInspector for LinuxHost {
                 path,
                 device,
                 inode,
-            } => {
-                match self.inspect_cgroup_target(path) {
-                    Ok(metadata) if metadata.dev() == *device && metadata.ino() == *inode => {
-                        TargetValidation::verified(
-                            target,
-                            &current,
-                            "cgroup path, device and inode identities match",
-                        )
-                    }
-                    Ok(metadata) => mismatch(format!(
-                        "cgroup identity changed: expected device/inode {device}/{inode}, found {}/{}",
-                        metadata.dev(),
-                        metadata.ino()
-                    )),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        mismatch("target cgroup no longer exists".into())
-                    }
-                    Err(error) => unknown(format!("could not inspect target cgroup: {error}")),
+            } => match self.inspect_cgroup_target(path) {
+                Ok(metadata) if metadata.dev() == *device && metadata.ino() == *inode => {
+                    TargetValidation::verified(
+                        target,
+                        &current,
+                        "cgroup path, device and inode identities match",
+                    )
                 }
-            }
+                Ok(metadata) => mismatch(format!(
+                    "cgroup identity changed: expected device/inode {device}/{inode}, found {}/{}",
+                    metadata.dev(),
+                    metadata.ino()
+                )),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    mismatch("target cgroup no longer exists".into())
+                }
+                Err(error) => unknown(format!("could not inspect target cgroup: {error}")),
+            },
             TargetScope::SystemdUnit {
                 unit,
                 invocation_id,
@@ -593,7 +606,9 @@ impl HostInspector for LinuxHost {
                     mismatch("systemd unit no longer exists".into())
                 }
                 Ok((load_state, _)) if !matches!(load_state.as_str(), "loaded" | "masked") => {
-                    unknown(format!("systemd unit has unsupported load state {load_state}"))
+                    unknown(format!(
+                        "systemd unit has unsupported load state {load_state}"
+                    ))
                 }
                 Ok((_, actual_invocation))
                     if invocation_id
