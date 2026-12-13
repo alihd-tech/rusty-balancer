@@ -9,6 +9,7 @@ mod command;
 pub mod kernel;
 pub mod namespaces;
 pub mod network;
+pub mod process;
 pub mod providers;
 pub mod systemd;
 
