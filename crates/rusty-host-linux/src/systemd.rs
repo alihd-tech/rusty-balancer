@@ -216,6 +216,7 @@ impl SystemdProcessExecutor for SystemdCommandExecutor {
         let mut args = vec![
             OsString::from("--system"),
             OsString::from("--quiet"),
+            OsString::from("--collect"),
             OsString::from(format!("--unit={unit}")),
             OsString::from(format!("--description=rusty-process:{config_fingerprint}")),
             OsString::from("--service-type=exec"),
