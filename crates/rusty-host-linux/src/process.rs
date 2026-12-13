@@ -92,9 +92,9 @@ impl SystemdProcessHandler {
                 } else {
                     fingerprint(&json!({
                         "unit": unit,
-                        "description": description,
-                        "active_state": state.active_state,
-                        "sub_state": state.sub_state,
+                        "description": &description,
+                        "active_state": &state.active_state,
+                        "sub_state": &state.sub_state,
                     }))
                 };
                 (actual_state, healthy, Some(description), actual_fingerprint)
@@ -291,6 +291,11 @@ impl TypedResourceHandler for SystemdProcessHandler {
                     &config_fingerprint,
                     current_state.clone(),
                 )?;
+                if !current.healthy {
+                    return Err(HandlerError::new(
+                        "managed process unit is unhealthy; explicit recovery is required",
+                    ));
+                }
                 if current.fingerprint != expected_before {
                     return Err(HandlerError::new(
                         "managed process changed after planning; refusing to overwrite concurrent state",
