@@ -74,9 +74,11 @@ impl SystemdProcessHandler {
                     "active" => ProcessState::Running,
                     "inactive" => ProcessState::Stopped,
                     "failed" => ProcessState::Stopped,
-                    other => return Err(HandlerError::new(format!(
-                        "managed process unit is in a transitional or unsupported state: {other}"
-                    ))),
+                    other => {
+                        return Err(HandlerError::new(format!(
+                            "managed process unit is in a transitional or unsupported state: {other}"
+                        )))
+                    }
                 };
                 let healthy = state.active_state != "failed";
                 let description = state.description.clone();
@@ -218,7 +220,8 @@ impl TypedResourceHandler for SystemdProcessHandler {
             }
             let unit = Self::unit_name(desired)?;
             let config_fingerprint = Self::config_fingerprint(&desired.spec)?;
-            let state = tokio::task::spawn_blocking(move || executor.inspect(&unit))
+            let inspect_unit = unit.clone();
+            let state = tokio::task::spawn_blocking(move || executor.inspect(&inspect_unit))
                 .await
                 .map_err(|error| {
                     HandlerError::new(format!("systemd process inspection task failed: {error}"))
