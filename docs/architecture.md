@@ -207,7 +207,7 @@ The management metrics include request/response counters, cancellations, respons
 | --- | --- |
 | `balancer-cli` | Process entry point, runtime bootstrap composition, listener startup, cancellation, and shutdown coordination |
 | `rusty-runtime` | Host-independent desired state, versioned persistence, reconciliation, recovery, and lifecycle reporting |
-| `rusty-host-linux` | Linux identity, capability discovery, target revalidation, bounded command execution, and typed systemd service lifecycle provider |
+| `rusty-host-linux` | Linux identity, capability discovery, target revalidation, bounded command execution, systemd service lifecycle, and systemd-managed process provider |
 | `balancer-config` | TOML model, defaults, and validation |
 | `balancer-http` | HTTP dispatch, route selection, middleware composition, and immutable runtime generations |
 | `balancer-proxy` | HTTP/1.1 upstream client, health probes, and WebSocket relay |
