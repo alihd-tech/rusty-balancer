@@ -1,11 +1,11 @@
 # Host runtime architecture
 
-Rusty Balancer combines an independently usable networking data plane with a host-independent desired-state runtime and a read-only Linux inspection adapter. P0.4 connected the runtime to the process lifecycle. P0.5 establishes typed resource schemas, handler registration, authorization, idempotent operation identity, verification, and rollback contracts. P0.6 adds evidence-backed host capability discovery and fail-closed admission. P0.7 binds execution plans to exact host and target identities and revalidates them immediately before side effects. No privileged host mutation is enabled by the standalone CLI.
+Rusty Balancer combines an independently usable networking data plane with a host-independent desired-state runtime and typed Linux host providers. The first mutating provider manages existing systemd service units through a narrow adapter. P0.4 connected the runtime to the process lifecycle. P0.5 establishes typed resource schemas, handler registration, authorization, idempotent operation identity, verification, and rollback contracts. P0.6 adds evidence-backed host capability discovery and fail-closed admission. P0.7 binds execution plans to exact host and target identities and revalidates them immediately before side effects. No privileged host mutation is enabled by the standalone CLI.
 
 ## Responsibility boundaries
 
 - **rusty-runtime:** host-independent typed resource schemas, desired and observed models, handler registry, authorization/execution contracts, reconciliation, versioned persistence, lifecycle phases, and recovery outcomes.
-- **rusty-host-linux:** Linux implementation of the runtime-owned host inspection contract, plus Linux-specific read-only inspection details.
+- **rusty-host-linux:** Linux identity and capability inspection, target revalidation, bounded command execution, and typed host integration providers. The current service provider owns only existing systemd unit lifecycle.
 - **balancer-* crates:** networking data plane and its local management API.
 - **rusty-balancer CLI:** process composition, bootstrap ordering, listener lifecycle, cancellation, and shutdown reporting.
 
@@ -34,7 +34,7 @@ The Linux adapter performs read-only inspection of procfs, sysfs, and the system
 
 An effective Linux capability bit is scoped to the current process and its user namespace. It is not proof that an operation against a particular host or network namespace will succeed. Concrete handlers must still validate target ownership, namespace context, and operation-specific permissions immediately before acting.
 
-The runtime refreshes host evidence before each reconciliation. A failed refresh yields unknown evidence, so the capability gate denies operations that depend on it. Handler availability is separately reported as `available`, `unsupported`, `unavailable`, or `degraded`; this inventory does not grant authorization. The default CLI remains read-only and registers no mutating handlers.
+The runtime refreshes host evidence before each reconciliation. A failed refresh yields unknown evidence, so the capability gate denies operations that depend on it. Handler availability is separately reported as `available`, `unsupported`, `unavailable`, or `degraded`; this inventory does not grant authorization. The default CLI registers the typed systemd service provider but uses ReadOnlyAuthorizer. The provider's can_apply/can_rollback declarations describe implementation support, not permission; the standalone CLI denies every Apply and Rollback request.
 
 ## Target-scoped execution context and revalidation
 
@@ -141,7 +141,7 @@ FileStateStore is a local single-writer store. Calls through one ReconcileEngine
 
 ## Linux host inspection
 
-The Linux adapter currently provides read-only inspection:
+The Linux adapter currently provides read-only host inspection and a narrowly scoped systemd service provider:
 
 - Kernel release and process architecture information.
 - Network interface inventory and byte counters from procfs.
