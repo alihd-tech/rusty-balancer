@@ -436,7 +436,8 @@ Record the commit, machine, operating system, Rust toolchain, configuration, wor
 
 | Guide | Description |
 | --- | --- |
-| [Architecture](docs/architecture.md) | Runtime boundaries, request flow, crate relationships, and control plane |\n| [Host integrations](docs/host-integrations.md) | Linux provider coverage, execution boundaries, and migration status |
+| [Architecture](docs/architecture.md) | Runtime boundaries, request flow, crate relationships, and control plane |
+| [Host integrations](docs/host-integrations.md) | Linux provider coverage, execution boundaries, and migration status |
 | [Configuration reference](docs/configuration.md) | TOML sections, fields, defaults, constraints, and reload behavior |
 | [Traffic policies](docs/traffic.md) | Access control, request limits, rate limiting, cache, and WebSockets |
 | [TLS and certificates](docs/tls.md) | Manual certificates, ACME, SNI, redirects, and HTTPS upstreams |
