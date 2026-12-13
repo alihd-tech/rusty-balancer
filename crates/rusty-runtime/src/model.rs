@@ -284,6 +284,7 @@ impl ResourceSpecType for ServiceSpec {
 
     fn validate(&self) -> Result<(), String> {
         if self.unit.is_empty()
+            || self.unit.starts_with('-')
             || self.unit.len() > 255
             || !self
                 .unit
