@@ -1,4 +1,4 @@
-use rusty_runtime::{ResourceHandlerRegistry, ResourceKind};
+use rusty_runtime::ResourceHandlerRegistry;
 
 /// Compose the reviewed Linux host providers. The standalone binary still uses
 /// ReadOnlyAuthorizer, so provider capability never implies mutation authority.
@@ -9,6 +9,7 @@ pub fn registry() -> ResourceHandlerRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_runtime::ResourceKind;
 
     #[test]
     fn production_registry_exposes_only_the_reviewed_systemd_provider() {
