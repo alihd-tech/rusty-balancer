@@ -549,6 +549,57 @@ mod tests {
         assert!(executor.actions.lock().unwrap()[1].starts_with("stop:"));
     }
 
+    #[tokio::test]
+    async fn refuses_to_reconfigure_an_existing_process_under_the_same_identity() {
+        let executor = Arc::new(FakeProcessExecutor::default());
+        let handler = SystemdProcessHandler::new(executor.clone());
+        let original = desired(ProcessState::Running, Some(1000));
+        let unit = SystemdProcessHandler::unit_name(&original).unwrap();
+        let config = SystemdProcessHandler::config_fingerprint(&original.spec).unwrap();
+        executor
+            .start_process(&unit, &original.spec, &config)
+            .unwrap();
+
+        let mut replacement = desired(ProcessState::Running, Some(1000));
+        replacement.spec.args = vec!["120".into()];
+        let context = context(&replacement);
+        let before = handler
+            .observe(&replacement, &context)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let error = handler.plan(&replacement, Some(&before)).unwrap_err();
+
+        assert!(error.to_string().contains("immutable for an existing unit"));
+    }
+
+    #[tokio::test]
+    async fn stops_and_restores_an_existing_managed_process() {
+        let executor = Arc::new(FakeProcessExecutor::default());
+        let handler = SystemdProcessHandler::new(executor.clone());
+        let running = desired(ProcessState::Running, Some(1000));
+        let unit = SystemdProcessHandler::unit_name(&running).unwrap();
+        let config = SystemdProcessHandler::config_fingerprint(&running.spec).unwrap();
+        executor
+            .start_process(&unit, &running.spec, &config)
+            .unwrap();
+
+        let mut stopped = running.clone();
+        stopped.spec.state = ProcessState::Stopped;
+        let context = context(&stopped);
+        let before = handler.observe(&stopped, &context).await.unwrap().unwrap();
+        let plan = handler.plan(&stopped, Some(&before)).unwrap();
+
+        handler.apply(&stopped, &plan, Some(&before), &context).await.unwrap();
+        handler.rollback(&stopped, Some(&before), &context).await.unwrap();
+
+        assert_eq!(
+            executor.actions.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(),
+            vec![format!("launch:{unit}").as_str(), format!("stop:{unit}").as_str(), format!("start:{unit}").as_str()]
+        );
+    }
+
     #[test]
     fn refuses_process_launch_without_an_explicit_non_root_identity() {
         let handler = SystemdProcessHandler::default();
