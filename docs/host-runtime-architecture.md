@@ -1,11 +1,11 @@
 # Host runtime architecture
 
-Rusty Balancer combines an independently usable networking data plane with a host-independent desired-state runtime and typed Linux host providers. The first mutating provider manages existing systemd service units through a narrow adapter. P0.4 connected the runtime to the process lifecycle. P0.5 establishes typed resource schemas, handler registration, authorization, idempotent operation identity, verification, and rollback contracts. P0.6 adds evidence-backed host capability discovery and fail-closed admission. P0.7 binds execution plans to exact host and target identities and revalidates them immediately before side effects. No privileged host mutation is enabled by the standalone CLI.
+Rusty Balancer combines an independently usable networking data plane with a host-independent desired-state runtime and typed Linux host providers. The Linux provider set now includes existing systemd service lifecycle and transient systemd-managed native processes. The standalone CLI remains read-only by policy. P0.4 connected the runtime to the process lifecycle. P0.5 establishes typed resource schemas, handler registration, authorization, idempotent operation identity, verification, and rollback contracts. P0.6 adds evidence-backed host capability discovery and fail-closed admission. P0.7 binds execution plans to exact host and target identities and revalidates them immediately before side effects. No privileged host mutation is enabled by the standalone CLI.
 
 ## Responsibility boundaries
 
 - **rusty-runtime:** host-independent typed resource schemas, desired and observed models, handler registry, authorization/execution contracts, reconciliation, versioned persistence, lifecycle phases, and recovery outcomes.
-- **rusty-host-linux:** Linux identity and capability inspection, target revalidation, bounded command execution, and typed host integration providers. The current service provider owns only existing systemd unit lifecycle.
+- **rusty-host-linux:** Linux identity and capability inspection, target revalidation, bounded command execution, an existing-unit systemd service provider, and a transient process provider backed by systemd-run. Process launch requires an explicit non-root UID; configuration is immutable for a resource identity.
 - **balancer-* crates:** networking data plane and its local management API.
 - **rusty-balancer CLI:** process composition, bootstrap ordering, listener lifecycle, cancellation, and shutdown reporting.
 
@@ -50,7 +50,7 @@ The Linux adapter revalidates host boot and namespace identity, network-interfac
 
 Target validation reduces stale-target and PID/interface-reuse risks but cannot eliminate the final time-of-check/time-of-use window between a userspace check and a kernel side effect. A future mutating handler must use the narrowest available kernel handle, hold appropriate resource locks, revalidate again at its syscall boundary, and treat any changed identity as a hard failure. A target descriptor is not itself a privilege grant.
 
-The Linux provider registry currently registers `SystemdServiceHandler` for existing units. It supports typed observation, enable/disable, start/stop, and rollback. The standalone CLI still uses `ReadOnlyAuthorizer`, so Apply and Rollback remain denied. Unsupported or unknown target evidence never authorizes an operation.
+The Linux provider registry registers `SystemdServiceHandler` and `SystemdProcessHandler`. The service handler manages existing units; the process handler creates transient units with explicit non-root identity, optional group, working directory, environment, restart policy, and rollback. The standalone CLI still uses `ReadOnlyAuthorizer`, so Apply and Rollback remain denied. Unsupported or unknown target evidence never authorizes an operation.
 
 ## Bootstrap and startup ordering
 
@@ -141,7 +141,7 @@ FileStateStore is a local single-writer store. Calls through one ReconcileEngine
 
 ## Linux host inspection
 
-The Linux adapter currently provides read-only host inspection and a narrowly scoped systemd service provider:
+The Linux adapter currently provides read-only host inspection plus two typed systemd-backed providers:
 
 - Kernel release and process architecture information.
 - Network interface inventory and byte counters from procfs.
