@@ -323,6 +323,10 @@ pub struct ProcessSpec {
     #[serde(default)]
     pub environment: BTreeMap<String, String>,
     pub working_directory: Option<PathBuf>,
+    #[serde(default)]
+    pub run_as_uid: Option<u32>,
+    #[serde(default)]
+    pub run_as_gid: Option<u32>,
     pub state: ProcessState,
     pub restart_policy: RestartPolicy,
 }
@@ -350,6 +354,12 @@ impl ResourceSpecType for ProcessSpec {
             {
                 return Err("process working_directory must be an absolute path without parent-directory components".into());
             }
+        }
+        if self.run_as_uid == Some(0) || self.run_as_gid == Some(0) {
+            return Err("managed processes must not run as root".into());
+        }
+        if self.run_as_gid.is_some() && self.run_as_uid.is_none() {
+            return Err("process group override requires an explicit non-root run_as_uid".into());
         }
         for key in self.environment.keys() {
             if key.is_empty()
