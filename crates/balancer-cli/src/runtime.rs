@@ -14,12 +14,13 @@ mod tests {
     #[test]
     fn production_registry_exposes_only_the_reviewed_systemd_provider() {
         let registry = registry();
-        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.len(), 2);
         assert!(registry.contains(ResourceKind::Service));
+        assert!(registry.contains(ResourceKind::Process));
         let capabilities = registry.capabilities();
-        assert_eq!(capabilities.len(), 1);
-        assert!(capabilities[0].can_observe);
-        assert!(capabilities[0].can_apply);
-        assert!(capabilities[0].can_rollback);
+        assert_eq!(capabilities.len(), 2);
+        assert!(capabilities.iter().all(|capability| capability.can_observe));
+        assert!(capabilities.iter().all(|capability| capability.can_apply));
+        assert!(capabilities.iter().all(|capability| capability.can_rollback));
     }
 }
