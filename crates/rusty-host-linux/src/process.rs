@@ -74,11 +74,9 @@ impl SystemdProcessHandler {
                     "active" => ProcessState::Running,
                     "inactive" => ProcessState::Stopped,
                     "failed" => ProcessState::Stopped,
-                    other => {
-                        return Err(HandlerError::new(format!(
-                            "managed process unit is in a transitional or unsupported state: {other}"
-                        )))
-                    }
+                    other => return Err(HandlerError::new(format!(
+                        "managed process unit is in a transitional or unsupported state: {other}"
+                    ))),
                 };
                 let healthy = state.active_state != "failed";
                 let description = state.description.clone();
