@@ -1,11 +1,18 @@
 use crate::command;
 use rusty_runtime::{
     fingerprint, ExecutionPlan, HandlerError, HandlerFuture, ObservedResource,
-    ResourceHandlerCapabilities, ResourceKind, ResourceSpecType, ServiceSpec, ServiceState,
-    TargetIdentity, TargetScope, TypedDesiredResource, TypedResourceHandler,
+    ProcessSpec, ProcessState, ResourceHandlerCapabilities, ResourceKind, ResourceSpecType,
+    RestartPolicy, ServiceSpec, ServiceState, TargetIdentity, TargetScope,
+    TypedDesiredResource, TypedResourceHandler,
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 const SYSTEMD_CAPABILITY: &str = "host.linux.service_manager.systemd";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -18,6 +25,7 @@ pub struct SystemdUnitState {
     pub sub_state: String,
     pub unit_file_state: String,
     pub invocation_id: Option<String>,
+    pub description: String,
 }
 
 impl SystemdUnitState {
@@ -50,9 +58,20 @@ pub trait SystemdExecutor: Send + Sync {
     fn set_running(&self, unit: &str, running: bool) -> Result<(), HandlerError>;
 }
 
+/// Additional typed operation for creating a managed native process unit.
+pub trait SystemdProcessExecutor: SystemdExecutor {
+    fn start_process(
+        &self,
+        unit: &str,
+        spec: &ProcessSpec,
+        config_fingerprint: &str,
+    ) -> Result<(), HandlerError>;
+}
+
 #[derive(Clone, Debug)]
 pub struct SystemdCommandExecutor {
     systemctl_path: PathBuf,
+    systemd_run_path: PathBuf,
     timeout: Duration,
 }
 
@@ -60,6 +79,7 @@ impl Default for SystemdCommandExecutor {
     fn default() -> Self {
         Self {
             systemctl_path: PathBuf::from("/usr/bin/systemctl"),
+            systemd_run_path: PathBuf::from("/usr/bin/systemd-run"),
             timeout: COMMAND_TIMEOUT,
         }
     }
@@ -69,6 +89,18 @@ impl SystemdCommandExecutor {
     pub fn with_path(path: impl Into<PathBuf>) -> Self {
         Self {
             systemctl_path: path.into(),
+            systemd_run_path: PathBuf::from("/usr/bin/systemd-run"),
+            timeout: COMMAND_TIMEOUT,
+        }
+    }
+
+    pub fn with_paths(
+        systemctl_path: impl Into<PathBuf>,
+        systemd_run_path: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            systemctl_path: systemctl_path.into(),
+            systemd_run_path: systemd_run_path.into(),
             timeout: COMMAND_TIMEOUT,
         }
     }
@@ -102,6 +134,7 @@ impl SystemdExecutor for SystemdCommandExecutor {
             "--property=SubState",
             "--property=UnitFileState",
             "--property=InvocationID",
+            "--property=Description",
             unit,
         ])?;
         if !output.status.success() {
@@ -148,6 +181,7 @@ impl SystemdExecutor for SystemdCommandExecutor {
             sub_state: properties.get("SubState").cloned().unwrap_or_default(),
             unit_file_state: properties.get("UnitFileState").cloned().unwrap_or_default(),
             invocation_id,
+            description: properties.get("Description").cloned().unwrap_or_default(),
         }))
     }
 
@@ -157,6 +191,70 @@ impl SystemdExecutor for SystemdCommandExecutor {
 
     fn set_running(&self, unit: &str, running: bool) -> Result<(), HandlerError> {
         self.action(if running { "start" } else { "stop" }, unit)
+    }
+}
+
+
+impl SystemdProcessExecutor for SystemdCommandExecutor {
+    fn start_process(
+        &self,
+        unit: &str,
+        spec: &ProcessSpec,
+        config_fingerprint: &str,
+    ) -> Result<(), HandlerError> {
+        let uid = spec.run_as_uid.ok_or_else(|| {
+            HandlerError::new("managed process launch requires an explicit non-root run_as_uid")
+        })?;
+        if uid == 0 || spec.run_as_gid == Some(0) {
+            return Err(HandlerError::new("managed processes must not run as root"));
+        }
+        let restart = match spec.restart_policy {
+            RestartPolicy::Never => "no",
+            RestartPolicy::OnFailure => "on-failure",
+            RestartPolicy::Always => "always",
+        };
+        let mut args = vec![
+            OsString::from("--system"),
+            OsString::from("--quiet"),
+            OsString::from(format!("--unit={unit}")),
+            OsString::from(format!("--description=rusty-process:{config_fingerprint}")),
+            OsString::from("--service-type=exec"),
+            OsString::from(format!("--property=Restart={restart}")),
+            OsString::from("--property=KillMode=control-group"),
+            OsString::from(format!("--property=User={uid}")),
+            OsString::from("--property=TimeoutStopSec=15s"),
+        ];
+        if let Some(gid) = spec.run_as_gid {
+            args.push(OsString::from(format!("--property=Group={gid}")));
+        }
+        if let Some(directory) = &spec.working_directory {
+            let directory = directory.to_str().ok_or_else(|| {
+                HandlerError::new("process working directory must be valid UTF-8 for systemd")
+            })?;
+            args.push(OsString::from(format!("--property=WorkingDirectory={directory}")));
+        }
+        for (key, value) in &spec.environment {
+            args.push(OsString::from(format!("--setenv={key}={value}")));
+        }
+        args.push(OsString::from("--"));
+        args.push(spec.executable.as_os_str().to_os_string());
+        args.extend(spec.args.iter().map(OsString::from));
+
+        let output = command::run_os(
+            &self.systemd_run_path,
+            &args,
+            self.timeout,
+            MAX_COMMAND_OUTPUT,
+        )
+        .map_err(|error| HandlerError::new(format!("systemd-run execution failed: {error}")))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(HandlerError::new(format!(
+                "systemd-run could not start managed process: {}",
+                bounded_stderr(&output.stderr)
+            )))
+        }
     }
 }
 
@@ -244,6 +342,7 @@ impl SystemdServiceHandler {
                 .map(Value::String)
                 .unwrap_or(Value::Null),
         );
+        attributes.insert("description".into(), Value::String(state.description));
         Ok(ObservedResource {
             id: desired.id.clone(),
             kind: ResourceKind::Service,
@@ -539,6 +638,7 @@ mod tests {
             sub_state: if running { "running" } else { "dead" }.into(),
             unit_file_state: if enabled { "enabled" } else { "disabled" }.into(),
             invocation_id: None,
+            description: "test-unit".into(),
         }
     }
 
