@@ -3,14 +3,15 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use rusty_runtime::{
     fingerprint,
-    handler::{HandlerError, HandlerFuture, ObservedResource, OperationContext},
+    handler::{HandlerError, HandlerFuture, OperationContext},
     model::{
-        FirewallAction, FirewallPolicySpec, ResourceKind, ResourceSpecType,
+        FirewallAction, FirewallPolicySpec, ObservedResource, ResourceKind, ResourceSpecType,
         TransportProtocol, TypedDesiredResource,
     },
     ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
@@ -135,11 +136,11 @@ impl FirewallPolicyHandler {
     }
 
     fn resource_marker(desired: &TypedDesiredResource<FirewallPolicySpec>) -> String {
-        fingerprint(&desired.id.0)
+        fingerprint(&Value::String(desired.id.0.clone()))
     }
 
     fn spec_marker(desired: &TypedDesiredResource<FirewallPolicySpec>) -> String {
-        fingerprint(&desired.spec)
+        fingerprint(&serde_json::to_value(&desired.spec).unwrap_or(Value::Null))
     }
 
     fn action(action: FirewallAction) -> &'static str {
