@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     path::PathBuf,
     sync::Arc,
@@ -279,7 +280,7 @@ impl WorkloadHandler {
                 "container name is managed by a different Eyval resource",
             ));
         }
-        let attributes = json!({
+        let attribute_value = json!({
             "name": desired.spec.name,
             "container_id": snapshot.container_id,
             "resource_id": snapshot.resource_id,
@@ -288,11 +289,16 @@ impl WorkloadHandler {
             "running": snapshot.running,
             "runtime": format!("{:?}", desired.spec.runtime).to_ascii_lowercase()
         });
+        let attributes = attribute_value
+            .as_object()
+            .expect("workload observation attributes are an object")
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>();
         Ok(ObservedResource {
             id: desired.id.clone(),
             kind: ResourceKind::Workload,
-            revision: desired.revision,
-            fingerprint: fingerprint(&attributes),
+            fingerprint: fingerprint(&attribute_value),
             healthy: true,
             attributes,
         })
@@ -552,7 +558,7 @@ mod tests {
         model::{ResourceId, WorkloadPort, WorkloadTransportProtocol},
         transaction::OperationAction,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 
     #[derive(Default)]
     struct FakeWorkloadAdapter {
