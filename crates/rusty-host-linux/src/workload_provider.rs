@@ -400,7 +400,13 @@ impl TypedResourceHandler for WorkloadHandler {
         Ok(ExecutionPlan {
             summary: format!("reconcile {:?} workload {}", desired.spec.runtime, desired.spec.name),
             reversible: true,
-            required_host_capabilities: vec![WORKLOAD_CAPABILITY.into()],
+            required_host_capabilities: vec![
+                WORKLOAD_CAPABILITY.into(),
+                match desired.spec.runtime {
+                    WorkloadRuntime::Docker => "host.linux.container.docker".into(),
+                    WorkloadRuntime::Containerd => "host.linux.container.containerd".into(),
+                },
+            ],
             target: Self::target(desired),
         })
     }
