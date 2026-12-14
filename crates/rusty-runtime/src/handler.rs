@@ -123,6 +123,10 @@ impl ExecutionPrincipal {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthorizationRequest {
+    /// Control-plane operation identity; absent for standalone local use.
+    pub operation_id: Option<String>,
+    pub attempt_id: Option<String>,
+    pub idempotency_key: Option<String>,
     pub principal: ExecutionPrincipal,
     pub action: OperationAction,
     pub resource_id: crate::model::ResourceId,
@@ -641,6 +645,9 @@ mod tests {
 
     fn authorization_request() -> AuthorizationRequest {
         AuthorizationRequest {
+            operation_id: None,
+            attempt_id: None,
+            idempotency_key: None,
             principal: ExecutionPrincipal::system(),
             action: OperationAction::Apply,
             resource_id: crate::model::ResourceId("network:wan0".into()),
