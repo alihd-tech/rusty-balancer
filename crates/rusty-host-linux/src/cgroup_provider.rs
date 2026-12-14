@@ -1,4 +1,4 @@
-use std::{io, os::unix::fs::{MetadataExt, PermissionsExt}, path::PathBuf};
+use std::{collections::BTreeMap, io, os::unix::fs::{MetadataExt, PermissionsExt}, path::PathBuf};
 
 use serde_json::{json, Value};
 use rusty_runtime::{
@@ -104,7 +104,7 @@ impl CgroupV2Handler {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(HandlerError::new(format!("inspect cgroup target: {error}"))),
         };
-        let attributes = json!({
+        let attribute_value = json!({
             "path": desired.spec.path,
             "memory_max": Self::control(root, &desired.spec.path, "memory.max"),
             "cpu_max": Self::control(root, &desired.spec.path, "cpu.max"),
@@ -112,11 +112,16 @@ impl CgroupV2Handler {
             "device": metadata.dev(),
             "inode": metadata.ino()
         });
+        let attributes = attribute_value
+            .as_object()
+            .expect("cgroup observation attributes are an object")
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>();
         Ok(Some(ObservedResource {
             id: desired.id.clone(),
             kind: ResourceKind::Cgroup,
-            revision: desired.revision,
-            fingerprint: fingerprint(&attributes),
+            fingerprint: fingerprint(&attribute_value),
             healthy: true,
             attributes,
         }))
