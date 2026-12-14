@@ -8,7 +8,7 @@ The repository commits `Cargo.lock` and CI uses locked Cargo operations. Formatt
 
 The RustSec policy in `.cargo/audit.toml` narrowly exempts two unmaintained-dependency notices for which no fixed version is currently available: the transitive `chrono` dependency through `rustls-acme`, and the direct `rustls-pemfile` dependency. These are tracked dependency-maintenance items. Vulnerability advisories remain blocking.
 
-The HTTP/3 smoke job uses a certificate-verifying `aioquic` client when an HTTP/3-enabled curl is unavailable. The smoke test is a required verification step for changes to HTTP/3 behavior.
+CI installs a certificate-verifying `aioquic` client for HTTP/3 smoke coverage, including repeated request-admission overload and persistent-connection recovery. HTTP/3-enabled curl remains a basic local fallback when `aioquic` is unavailable. The smoke test is a required verification step for changes to HTTP/3 behavior.
 
 ## Implemented controls
 
