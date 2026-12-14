@@ -201,6 +201,13 @@ impl ScopedRoot {
         }
         // SAFETY: fd was returned by openat and ownership is transferred here.
         let mut temp = unsafe { File::from_raw_fd(fd) };
+        // SAFETY: fd is an open regular file created by this operation.
+        if unsafe { libc::fchmod(temp.as_raw_fd(), mode as libc::mode_t) } != 0 {
+            let error = io::Error::last_os_error();
+            // SAFETY: parent remains open and temp_name is NUL terminated.
+            unsafe { libc::unlinkat(parent.as_raw_fd(), temp_name.as_ptr(), 0) };
+            return Err(error);
+        }
         if let Err(error) = temp.write_all(content).and_then(|_| temp.sync_all()) {
             // SAFETY: parent remains open and temp_name is NUL terminated.
             unsafe { libc::unlinkat(parent.as_raw_fd(), temp_name.as_ptr(), 0) };
@@ -270,6 +277,10 @@ impl ScopedRoot {
         if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: parent is a live directory descriptor.
+        if unsafe { libc::fsync(parent.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(())
     }
 
@@ -280,6 +291,10 @@ impl ScopedRoot {
             libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR)
         } != 0
         {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: parent is a live directory descriptor.
+        if unsafe { libc::fsync(parent.as_raw_fd()) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
