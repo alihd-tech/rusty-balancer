@@ -4,6 +4,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fmt,
+    net::IpAddr,
     path::{Component, PathBuf},
 };
 
@@ -16,6 +17,9 @@ pub enum ResourceKind {
     Process,
     ProxyRoute,
     RuntimeConfig,
+    Cgroup,
+    Filesystem,
+    Workload,
 }
 
 impl ResourceKind {
@@ -27,6 +31,9 @@ impl ResourceKind {
             Self::Process => "process",
             Self::ProxyRoute => "proxy_route",
             Self::RuntimeConfig => "runtime_config",
+            Self::Cgroup => "cgroup",
+            Self::Filesystem => "filesystem",
+            Self::Workload => "workload",
         }
     }
 }
@@ -75,6 +82,9 @@ pub enum ResourceSpec {
     Process(ProcessSpec),
     ProxyRoute(ProxyRouteSpec),
     RuntimeConfig(RuntimeConfigSpec),
+    Cgroup(CgroupSpec),
+    Filesystem(FilesystemSpec),
+    Workload(WorkloadSpec),
 }
 
 impl ResourceSpec {
@@ -103,6 +113,9 @@ impl ResourceSpec {
             ResourceKind::Process => decode!(ProcessSpec, Process),
             ResourceKind::ProxyRoute => decode!(ProxyRouteSpec, ProxyRoute),
             ResourceKind::RuntimeConfig => decode!(RuntimeConfigSpec, RuntimeConfig),
+            ResourceKind::Cgroup => decode!(CgroupSpec, Cgroup),
+            ResourceKind::Filesystem => decode!(FilesystemSpec, Filesystem),
+            ResourceKind::Workload => decode!(WorkloadSpec, Workload),
         }
     }
 
@@ -114,6 +127,9 @@ impl ResourceSpec {
             Self::Process(_) => ResourceKind::Process,
             Self::ProxyRoute(_) => ResourceKind::ProxyRoute,
             Self::RuntimeConfig(_) => ResourceKind::RuntimeConfig,
+            Self::Cgroup(_) => ResourceKind::Cgroup,
+            Self::Filesystem(_) => ResourceKind::Filesystem,
+            Self::Workload(_) => ResourceKind::Workload,
         }
     }
 }
@@ -144,7 +160,18 @@ pub struct NetworkSpec {
     pub interface: String,
     #[serde(default)]
     pub addresses: Vec<IpNet>,
+    #[serde(default)]
+    pub routes: Vec<NetworkRouteSpec>,
     pub mtu: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkRouteSpec {
+    pub destination: IpNet,
+    pub gateway: Option<IpAddr>,
+    pub metric: Option<u32>,
+    pub table: Option<u32>,
 }
 
 impl ResourceSpecType for NetworkSpec {
@@ -163,8 +190,8 @@ impl ResourceSpecType for NetworkSpec {
                     .into(),
             );
         }
-        if self.addresses.is_empty() && self.mtu.is_none() {
-            return Err("network specification must declare at least one address or an MTU".into());
+        if self.addresses.is_empty() && self.routes.is_empty() && self.mtu.is_none() {
+            return Err("network specification must declare at least one address, route or MTU".into());
         }
         if let Some(mtu) = self.mtu {
             if !(576..=65_535).contains(&mtu) {
@@ -176,6 +203,28 @@ impl ResourceSpecType for NetworkSpec {
         addresses.dedup();
         if addresses.len() != self.addresses.len() {
             return Err("network addresses must not contain duplicates".into());
+        }
+        let mut routes = self.routes.clone();
+        routes.sort_by(|a, b| {
+            a.destination
+                .cmp(&b.destination)
+                .then_with(|| a.gateway.cmp(&b.gateway))
+                .then_with(|| a.table.cmp(&b.table))
+        });
+        routes.dedup();
+        if routes.len() != self.routes.len() {
+            return Err("network routes must not contain duplicates".into());
+        }
+        for route in &self.routes {
+            if route
+                .gateway
+                .is_some_and(|gateway| gateway.is_ipv4() != route.destination.addr().is_ipv4())
+            {
+                return Err("network route gateway address family must match its destination".into());
+            }
+            if route.metric == Some(0) || route.table == Some(0) {
+                return Err("network route metric and table must be greater than zero".into());
+            }
         }
         Ok(())
     }
@@ -231,9 +280,13 @@ impl ResourceSpecType for FirewallPolicySpec {
     const KIND: ResourceKind = ResourceKind::FirewallPolicy;
 
     fn validate(&self) -> Result<(), String> {
-        if !valid_identifier(&self.table, 32) || !valid_identifier(&self.chain, 32) {
+        if !valid_identifier(&self.table, 32)
+            || !valid_identifier(&self.chain, 32)
+            || !self.table.starts_with("eyval_")
+            || !self.chain.starts_with("eyval_")
+        {
             return Err(
-                "firewall table and chain must be 1..=32 ASCII identifier characters".into(),
+                "firewall table and chain must be 1..=32 ASCII identifiers in the eyval_ namespace".into(),
             );
         }
         for (index, rule) in self.rules.iter().enumerate() {
@@ -515,6 +568,212 @@ impl ResourceSpecType for RuntimeConfigSpec {
         }
         Ok(())
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilesystemState {
+    Present,
+    Absent,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesystemSpec {
+    /// Path relative to the administrator-configured scoped root.
+    pub path: String,
+    pub state: FilesystemState,
+    pub content: Option<String>,
+    pub mode: Option<u32>,
+}
+
+impl ResourceSpecType for FilesystemSpec {
+    const KIND: ResourceKind = ResourceKind::Filesystem;
+
+    fn validate(&self) -> Result<(), String> {
+        validate_relative_path(&self.path, 512)?;
+        match self.state {
+            FilesystemState::Present => {
+                let content = self.content.as_ref().ok_or_else(|| {
+                    "present filesystem resources require content".to_owned()
+                })?;
+                if content.len() > 1024 * 1024 || content.contains('\0') {
+                    return Err("filesystem content must be NUL-free and at most 1 MiB".into());
+                }
+            }
+            FilesystemState::Absent if self.content.is_some() => {
+                return Err("absent filesystem resources must not include content".into());
+            }
+            FilesystemState::Absent => {}
+        }
+        if self.mode.is_some_and(|mode| mode > 0o777) {
+            return Err("filesystem mode may contain permission bits only (0000..0777)".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CgroupState {
+    Present,
+    Absent,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CgroupSpec {
+    /// Path relative to the pre-delegated cgroup-v2 root.
+    pub path: String,
+    pub state: CgroupState,
+    pub memory_max_bytes: Option<u64>,
+    pub cpu_max_quota: Option<u64>,
+    pub cpu_max_period: Option<u64>,
+    pub pids_max: Option<u64>,
+}
+
+impl ResourceSpecType for CgroupSpec {
+    const KIND: ResourceKind = ResourceKind::Cgroup;
+
+    fn validate(&self) -> Result<(), String> {
+        validate_relative_path(&self.path, 255)?;
+        if self.state == CgroupState::Present
+            && self.memory_max_bytes.is_none()
+            && self.cpu_max_quota.is_none()
+            && self.pids_max.is_none()
+        {
+            return Err("present cgroup resources must declare at least one resource limit".into());
+        }
+        if self.memory_max_bytes == Some(0) || self.pids_max == Some(0) {
+            return Err("cgroup memory and pids limits must be greater than zero".into());
+        }
+        match (self.cpu_max_quota, self.cpu_max_period) {
+            (Some(quota), Some(period))
+                if quota > 0 && (1_000..=1_000_000).contains(&period) =>
+            {
+                let _ = quota;
+            }
+            (None, None) => {}
+            _ => return Err("cgroup cpu_max_quota and cpu_max_period must be set together with valid values".into()),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadRuntime {
+    Docker,
+    Containerd,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadState {
+    Present,
+    Running,
+    Stopped,
+    Absent,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadTransportProtocol {
+    Tcp,
+    Udp,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkloadPort {
+    pub host_ip: Option<IpAddr>,
+    pub host_port: u16,
+    pub container_port: u16,
+    pub protocol: WorkloadTransportProtocol,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkloadSpec {
+    pub runtime: WorkloadRuntime,
+    pub name: String,
+    /// Repository/name without credentials or digest. The digest is separate.
+    pub image: String,
+    /// Immutable SHA-256 manifest digest. Mutable tags are never executed alone.
+    pub image_digest: String,
+    pub state: WorkloadState,
+    #[serde(default)]
+    pub ports: Vec<WorkloadPort>,
+    pub memory_max_bytes: Option<u64>,
+    pub cpu_quota_percent: Option<u32>,
+    pub pids_max: Option<u32>,
+}
+
+impl ResourceSpecType for WorkloadSpec {
+    const KIND: ResourceKind = ResourceKind::Workload;
+
+    fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty()
+            || self.name.len() > 63
+            || !self.name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-".contains(&byte))
+            || !self.name.as_bytes()[0].is_ascii_alphanumeric()
+        {
+            return Err("workload name must be a safe 1..=63 character container identifier".into());
+        }
+        if self.image.is_empty()
+            || self.image.len() > 255
+            || self.image.contains('@')
+            || self.image.contains("://")
+            || self.image.contains('@')
+            || self.image.contains("..")
+            || self.image.contains('/')
+                && self.image.split('/').any(|part| part.is_empty() || part == "..")
+            || self.image.bytes().any(|byte| byte.is_ascii_whitespace() || byte == b'\0')
+            || !self.image.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte)
+            })
+        {
+            return Err("workload image must be a safe registry/repository reference without credentials or digest".into());
+        }
+        if self.image_digest.len() != 64
+            || !self.image_digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err("workload image_digest must be a 64-character SHA-256 digest".into());
+        }
+        if self.ports.len() > 64 {
+            return Err("workload may expose at most 64 ports".into());
+        }
+        let mut ports = self.ports.clone();
+        ports.sort_by_key(|port| (port.host_ip, port.host_port, port.container_port));
+        ports.dedup();
+        if ports.len() != self.ports.len()
+            || self.ports.iter().any(|port| port.host_port == 0 || port.container_port == 0)
+        {
+            return Err("workload ports must be unique and use nonzero host/container ports".into());
+        }
+        if self.memory_max_bytes == Some(0)
+            || self.cpu_quota_percent.is_some_and(|value| !(1..=10_000).contains(&value))
+            || self.pids_max.is_some_and(|value| !(1..=1_000_000).contains(&value))
+        {
+            return Err("workload resource limits are outside supported ranges".into());
+        }
+        Ok(())
+    }
+}
+
+fn validate_relative_path(value: &str, max_len: usize) -> Result<(), String> {
+    let path = PathBuf::from(value);
+    if value.is_empty()
+        || value.len() > max_len
+        || path.is_absolute()
+        || path.components().any(|component| !matches!(component, Component::Normal(_)))
+        || value.contains('\0')
+    {
+        return Err("path must be a normalized relative path without dot, parent or root components".into());
+    }
+    Ok(())
 }
 
 fn valid_identifier(value: &str, max_len: usize) -> bool {
