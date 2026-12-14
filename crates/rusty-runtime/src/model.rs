@@ -745,9 +745,10 @@ impl ResourceSpecType for WorkloadSpec {
                 .image
                 .bytes()
                 .any(|byte| byte.is_ascii_whitespace() || byte == b'\0')
-            || !self.image.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte)
-            })
+            || !self
+                .image
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
         {
             return Err("workload image must be a safe registry/repository reference without credentials or digest".into());
         }
@@ -805,8 +806,7 @@ fn validate_relative_path(value: &str, max_len: usize) -> Result<(), String> {
         || value.contains('\0')
     {
         return Err(
-            "path must be a normalized relative path without dot, parent or root components"
-                .into(),
+            "path must be a normalized relative path without dot, parent or root components".into(),
         );
     }
     Ok(())
