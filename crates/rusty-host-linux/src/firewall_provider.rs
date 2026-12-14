@@ -26,6 +26,11 @@ const FIREWALL_CAPABILITIES: &[&str] = &[
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_OUTPUT: usize = 256 * 1024;
 
+pub trait NftablesBackend: Send + Sync {
+    fn list_table(&self, table: &str) -> Result<Option<String>, HandlerError>;
+    fn apply_script(&self, script: &str) -> Result<(), HandlerError>;
+}
+
 #[derive(Clone, Debug)]
 pub struct NftablesExecutor {
     binary: PathBuf,
@@ -93,19 +98,39 @@ impl NftablesExecutor {
     }
 }
 
-#[derive(Clone, Debug)]
+impl NftablesBackend for NftablesExecutor {
+    fn list_table(&self, table: &str) -> Result<Option<String>, HandlerError> {
+        let (success, stdout, stderr) = self.run(&["list", "table", "inet", table])?;
+        if success {
+            return Ok(Some(stdout));
+        }
+        if stderr.contains("No such file") || stderr.contains("does not exist") {
+            return Ok(None);
+        }
+        Err(HandlerError::new(format!(
+            "inspect nftables table: {}",
+            stderr[..stderr.len().min(512)].replace(['\\r', '\\n'], " ")
+        )))
+    }
+
+    fn apply_script(&self, script: &str) -> Result<(), HandlerError> {
+        NftablesExecutor::apply_script(self, script)
+    }
+}
+
+#[derive(Clone)]
 pub struct FirewallPolicyHandler {
-    executor: NftablesExecutor,
+    executor: Arc<dyn NftablesBackend>,
 }
 
 impl Default for FirewallPolicyHandler {
     fn default() -> Self {
-        Self::new(NftablesExecutor::default())
+        Self::new(Arc::new(NftablesExecutor::default()))
     }
 }
 
 impl FirewallPolicyHandler {
-    pub fn new(executor: NftablesExecutor) -> Self {
+    pub fn new(executor: Arc<dyn NftablesBackend>) -> Self {
         Self { executor }
     }
 
@@ -185,21 +210,9 @@ impl FirewallPolicyHandler {
         &self,
         desired: &TypedDesiredResource<FirewallPolicySpec>,
     ) -> Result<Option<ObservedResource>, HandlerError> {
-        let (success, stdout, stderr) = self.executor.run(&[
-            "list",
-            "table",
-            "inet",
-            &desired.spec.table,
-        ])?;
-        if !success {
-            if stderr.contains("No such file") || stderr.contains("does not exist") {
-                return Ok(None);
-            }
-            return Err(HandlerError::new(format!(
-                "inspect nftables table: {}",
-                stderr[..stderr.len().min(512)].replace(['\r', '\n'], " ")
-            )));
-        }
+        let Some(stdout) = self.executor.list_table(&desired.spec.table)? else {
+            return Ok(None);
+        };
         let resource_marker = Self::resource_marker(desired);
         let spec_marker = Self::spec_marker(desired);
         let marker = format!("eyval-resource:{resource_marker}");
@@ -375,5 +388,106 @@ impl TypedResourceHandler for FirewallPolicyHandler {
             }
             Ok(())
         })
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_runtime::{
+        handler::{ExecutionPrincipal, OperationContext},
+        model::{AddressFamily, FirewallRuleSpec, ResourceId},
+        transaction::OperationAction,
+    };
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
+
+    #[derive(Default)]
+    struct FakeNftBackend {
+        current: Mutex<Option<String>>,
+        fail_after_apply: AtomicBool,
+    }
+
+    impl NftablesBackend for FakeNftBackend {
+        fn list_table(&self, _table: &str) -> Result<Option<String>, HandlerError> {
+            Ok(self.current.lock().unwrap().clone())
+        }
+
+        fn apply_script(&self, script: &str) -> Result<(), HandlerError> {
+            if let Some(index) = script.find("add table inet ") {
+                *self.current.lock().unwrap() = Some(script[index..].to_owned());
+                if self.fail_after_apply.swap(false, Ordering::SeqCst) {
+                    return Err(HandlerError::new("injected post-commit nftables failure"));
+                }
+                return Ok(());
+            }
+            *self.current.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    fn desired() -> TypedDesiredResource<FirewallPolicySpec> {
+        TypedDesiredResource {
+            id: ResourceId::new("firewall-api").unwrap(),
+            kind: ResourceKind::FirewallPolicy,
+            revision: 1,
+            spec: FirewallPolicySpec {
+                family: AddressFamily::Ipv4,
+                table: "eyval_api".into(),
+                chain: "eyval_input".into(),
+                default_action: FirewallAction::Drop,
+                rules: vec![FirewallRuleSpec {
+                    source: Some("192.0.2.0/24".parse().unwrap()),
+                    destination: None,
+                    protocol: Some(TransportProtocol::Tcp),
+                    destination_port: Some(443),
+                    action: FirewallAction::Accept,
+                }],
+            },
+        }
+    }
+
+    fn context(desired: &TypedDesiredResource<FirewallPolicySpec>, target: TargetIdentity) -> OperationContext {
+        OperationContext {
+            operation_id: "firewall-op".into(),
+            idempotency_key: "firewall-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: Some(target),
+        }
+    }
+
+    #[tokio::test]
+    async fn rolls_back_an_applied_table_when_transaction_reports_failure() {
+        let backend = Arc::new(FakeNftBackend::default());
+        backend.fail_after_apply.store(true, Ordering::SeqCst);
+        let handler = FirewallPolicyHandler::new(backend.clone());
+        let desired = desired();
+        let initial_context = OperationContext {
+            operation_id: "firewall-op".into(),
+            idempotency_key: "firewall-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: None,
+        };
+        let before = handler.observe(&desired, &initial_context).await.unwrap();
+        assert!(before.is_none());
+        let plan = handler.plan(&desired, before.as_ref()).unwrap();
+        let context = context(&desired, plan.target.clone());
+
+        assert!(handler.apply(&desired, &plan, before.as_ref(), &context).await.is_err());
+        assert!(backend.current.lock().unwrap().is_some());
+
+        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        assert!(backend.current.lock().unwrap().is_none());
     }
 }
