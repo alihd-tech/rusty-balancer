@@ -10,10 +10,10 @@ use ipnet::IpNet;
 use serde_json::{json, Value};
 use rusty_runtime::{
     fingerprint,
-    handler::{HandlerError, HandlerFuture, ObservedResource, OperationContext},
+    handler::{HandlerError, HandlerFuture, OperationContext},
     host::{TargetIdentity, TargetScope},
     model::{
-        NetworkRouteSpec, NetworkSpec, ResourceKind, ResourceSpecType, TypedDesiredResource,
+        NetworkRouteSpec, NetworkSpec, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
     },
     ExecutionPlan, ResourceHandlerCapabilities, TypedResourceHandler,
 };
