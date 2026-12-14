@@ -423,6 +423,7 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "httpdate",
  "ipnet",
  "serde",
