@@ -560,12 +560,28 @@ impl LinuxHost {
         let containerd_socket = Path::new("/run/containerd/containerd.sock");
         let docker_ready = ["/usr/bin/docker", "/usr/local/bin/docker", "/bin/docker"]
             .iter()
-            .any(|path| Path::new(path).is_file())
+            .any(|path| std::fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            }))
             && socket_writable(docker_socket);
         let containerd_ready = ["/usr/bin/nerdctl", "/usr/local/bin/nerdctl", "/bin/nerdctl"]
             .iter()
-            .any(|path| Path::new(path).is_file())
+            .any(|path| std::fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            }))
             && socket_writable(containerd_socket);
+        add(
+            "host.linux.container.docker",
+            if docker_ready { CapabilityState::Available } else { CapabilityState::Unavailable },
+            "Docker executable and local Docker socket metadata",
+            Some(format!("Docker runtime available={docker_ready}")),
+        );
+        add(
+            "host.linux.container.containerd",
+            if containerd_ready { CapabilityState::Available } else { CapabilityState::Unavailable },
+            "nerdctl executable and local containerd socket metadata",
+            Some(format!("containerd runtime available={containerd_ready}")),
+        );
         add(
             "host.linux.container.runtime",
             if docker_ready || containerd_ready {
