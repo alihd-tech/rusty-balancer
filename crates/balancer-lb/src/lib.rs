@@ -23,6 +23,7 @@ struct Passive {
     consecutive_failures: u32,
     ejected_until: Option<Instant>,
     half_open_in_flight: bool,
+    half_open_generation: u64,
 }
 
 impl Endpoint {
@@ -50,7 +51,7 @@ impl Endpoint {
     /// Reserve a normal or half-open selection. A half-open endpoint admits
     /// exactly one trial request until that request reports success/failure or
     /// its lease is dropped.
-    fn reserve_selection(&self) -> Option<bool> {
+    fn reserve_selection(&self) -> Option<Option<u64>> {
         let mut passive = self.passive.lock().unwrap_or_else(|e| e.into_inner());
         match passive.ejected_until {
             Some(until) if Instant::now() < until => None,
@@ -59,10 +60,11 @@ impl Endpoint {
                     None
                 } else {
                     passive.half_open_in_flight = true;
-                    Some(true)
+                    passive.half_open_generation = passive.half_open_generation.wrapping_add(1);
+                    Some(Some(passive.half_open_generation))
                 }
             }
-            None if self.healthy.load(Ordering::Acquire) => Some(false),
+            None if self.healthy.load(Ordering::Acquire) => Some(None),
             None => None,
         }
     }
@@ -150,7 +152,7 @@ impl Endpoint {
 #[derive(Debug)]
 pub struct Lease {
     endpoint: Arc<Endpoint>,
-    half_open: bool,
+    half_open_generation: Option<u64>,
 }
 impl Lease {
     pub fn endpoint(&self) -> &Endpoint {
@@ -159,15 +161,17 @@ impl Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.half_open {
+        if let Some(generation) = self.half_open_generation {
             let mut passive = self
                 .endpoint
                 .passive
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            // Cancellation before an outcome must release the half-open slot
-            // so another bounded trial can be attempted.
-            passive.half_open_in_flight = false;
+            // Cancellation before an outcome releases only this lease's slot;
+            // a late drop must not clear a newer half-open trial.
+            if passive.half_open_in_flight && passive.half_open_generation == generation {
+                passive.half_open_in_flight = false;
+            }
         }
         self.endpoint.active.fetch_sub(1, Ordering::Relaxed);
     }
@@ -213,6 +217,7 @@ impl Pool {
                         consecutive_failures: 0,
                         ejected_until: None,
                         half_open_in_flight: false,
+                        half_open_generation: 0,
                     }),
                     active: AtomicUsize::new(0),
                 })
@@ -296,11 +301,11 @@ impl Pool {
                 }
             };
             let endpoint = Arc::clone(&self.endpoints[index]);
-            if let Some(half_open) = endpoint.reserve_selection() {
+            if let Some(half_open_generation) = endpoint.reserve_selection() {
                 endpoint.active.fetch_add(1, Ordering::Relaxed);
                 return Some(Lease {
                     endpoint,
-                    half_open,
+                    half_open_generation,
                 });
             }
         }
