@@ -27,11 +27,13 @@ pub use lifecycle::{
     RuntimeLifecycle, RuntimePhase, RuntimeStatus, RuntimeStatusHandle,
 };
 pub use model::{
-    AddressFamily, DesiredResource, FirewallAction, FirewallPolicySpec, FirewallRule,
-    LoadBalancingAlgorithm, NetworkSpec, ObservedResource, ProcessSandbox, ProcessSpec,
-    ProcessState, ProxyRouteSpec, ResourceId, ResourceKind, ResourceSpec, ResourceSpecType,
-    ResourceValidationError, RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue, RuntimeSnapshot,
-    ServiceSpec, ServiceState, TransportProtocol, TypedDesiredResource,
+    AddressFamily, CgroupSpec, CgroupState, DesiredResource, FilesystemSpec, FilesystemState,
+    FirewallAction, FirewallPolicySpec, FirewallRule, LoadBalancingAlgorithm, NetworkRouteSpec,
+    NetworkSpec, ObservedResource, ProcessSandbox, ProcessSpec, ProcessState, ProxyRouteSpec,
+    ResourceId, ResourceKind, ResourceSpec, ResourceSpecType, ResourceValidationError,
+    RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue, RuntimeSnapshot, ServiceSpec,
+    ServiceState, TransportProtocol, TypedDesiredResource, WorkloadPort, WorkloadRuntime,
+    WorkloadSpec, WorkloadState, WorkloadTransportProtocol,
 };
 pub use store::{FileStateStore, StateStore, StateStoreLock, StoreError};
 pub use transaction::{
