@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     net::IpAddr,
     path::PathBuf,
@@ -176,7 +177,7 @@ impl NetworkInterfaceHandler {
             .map_err(|_| HandlerError::new("iproute2 returned invalid route JSON"))?;
         let routes = parse_routes(&routes_json, &addresses)?;
         let namespace_inode = Self::namespace_inode(context)?;
-        let attributes = json!({
+        let attribute_value = json!({
             "interface": desired.spec.interface,
             "ifindex": ifindex,
             "namespace_inode": namespace_inode,
@@ -184,11 +185,16 @@ impl NetworkInterfaceHandler {
             "addresses": addresses,
             "routes": routes
         });
+        let attributes = attribute_value
+            .as_object()
+            .expect("network observation attributes are an object")
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>();
         Ok(Some(ObservedResource {
             id: desired.id.clone(),
             kind: ResourceKind::Network,
-            revision: desired.revision,
-            fingerprint: fingerprint(&attributes),
+            fingerprint: fingerprint(&attribute_value),
             healthy: true,
             attributes,
         }))
