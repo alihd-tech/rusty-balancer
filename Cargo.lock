@@ -420,6 +420,7 @@ dependencies = [
  "axum",
  "balancer-config",
  "bytes",
+ "futures-util",
  "http",
  "http-body",
  "httpdate",
