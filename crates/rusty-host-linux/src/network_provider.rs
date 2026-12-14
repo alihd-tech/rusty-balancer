@@ -507,3 +507,209 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
         })
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_runtime::{
+        handler::{ExecutionPrincipal, OperationContext},
+        host::{HostExecutionContext, NamespaceIdentity},
+        model::ResourceId,
+        transaction::OperationAction,
+    };
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
+
+    #[derive(Clone)]
+    struct FakeNetworkState {
+        ifindex: u32,
+        mtu: u32,
+        addresses: Vec<IpNet>,
+        routes: Vec<NetworkRouteSpec>,
+    }
+
+    struct FakeNetworkExecutor {
+        state: Mutex<FakeNetworkState>,
+        fail_route_once: AtomicBool,
+    }
+
+    impl FakeNetworkExecutor {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(FakeNetworkState {
+                    ifindex: 7,
+                    mtu: 1500,
+                    addresses: vec!["192.0.2.10/24".parse().unwrap()],
+                    routes: Vec::new(),
+                }),
+                fail_route_once: AtomicBool::new(false),
+            }
+        }
+
+        fn success(stdout: Value) -> NetworkCommandOutput {
+            NetworkCommandOutput {
+                success: true,
+                stdout: serde_json::to_vec(&stdout).unwrap(),
+                stderr: Vec::new(),
+            }
+        }
+
+        fn failure(message: &str) -> NetworkCommandOutput {
+            NetworkCommandOutput {
+                success: false,
+                stdout: Vec::new(),
+                stderr: message.as_bytes().to_vec(),
+            }
+        }
+    }
+
+    impl NetworkExecutor for FakeNetworkExecutor {
+        fn run(&self, args: &[String]) -> Result<NetworkCommandOutput, HandlerError> {
+            let mut state = self.state.lock().unwrap();
+            match args.first().map(String::as_str) {
+                Some("-j") if args.get(1).map(String::as_str) == Some("address") => {
+                    let addr_info = state.addresses.iter().map(|address| json!({
+                        "local": address.addr().to_string(),
+                        "prefixlen": address.prefix_len()
+                    })).collect::<Vec<_>>();
+                    Ok(Self::success(json!([{
+                        "ifindex": state.ifindex,
+                        "ifname": "eth0",
+                        "mtu": state.mtu,
+                        "addr_info": addr_info
+                    }])))
+                }
+                Some("-j") if args.get(1).map(String::as_str) == Some("route") => {
+                    let routes = state.routes.iter().map(|route| json!({
+                        "dst": route.destination.to_string(),
+                        "gateway": route.gateway.map(|value| value.to_string()),
+                        "metric": route.metric,
+                        "table": route.table
+                    })).collect::<Vec<_>>();
+                    Ok(Self::success(json!(routes)))
+                }
+                Some("link") if args.get(1).map(String::as_str) == Some("set") => {
+                    let mtu = args.iter().position(|value| value == "mtu")
+                        .and_then(|index| args.get(index + 1))
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .ok_or_else(|| HandlerError::new("fake ip command omitted MTU"))?;
+                    state.mtu = mtu;
+                    Ok(Self::success(json!({})))
+                }
+                Some("address") if args.get(1).map(String::as_str) == Some("replace") => {
+                    let address = args[2].parse::<IpNet>()
+                        .map_err(|_| HandlerError::new("fake ip command address invalid"))?;
+                    if !state.addresses.contains(&address) {
+                        state.addresses.push(address);
+                    }
+                    Ok(Self::success(json!({})))
+                }
+                Some("address") if args.get(1).map(String::as_str) == Some("del") => {
+                    let address = args[2].parse::<IpNet>()
+                        .map_err(|_| HandlerError::new("fake ip command address invalid"))?;
+                    state.addresses.retain(|value| value != &address);
+                    Ok(Self::success(json!({})))
+                }
+                Some("route") if args.get(1).map(String::as_str) == Some("replace") => {
+                    if self.fail_route_once.swap(false, Ordering::SeqCst) {
+                        return Ok(Self::failure("injected route apply failure"));
+                    }
+                    let destination = args[2].parse::<IpNet>()
+                        .map_err(|_| HandlerError::new("fake route destination invalid"))?;
+                    let gateway = args.iter().position(|value| value == "via")
+                        .and_then(|index| args.get(index + 1))
+                        .map(|value| value.parse::<IpAddr>())
+                        .transpose()
+                        .map_err(|_| HandlerError::new("fake route gateway invalid"))?;
+                    let metric = args.iter().position(|value| value == "metric")
+                        .and_then(|index| args.get(index + 1))
+                        .and_then(|value| value.parse::<u32>().ok());
+                    let table = args.iter().position(|value| value == "table")
+                        .and_then(|index| args.get(index + 1))
+                        .and_then(|value| value.parse::<u32>().ok());
+                    let route = NetworkRouteSpec { destination, gateway, metric, table };
+                    state.routes.retain(|value| value.destination != route.destination);
+                    state.routes.push(route);
+                    Ok(Self::success(json!({})))
+                }
+                Some("route") if args.get(1).map(String::as_str) == Some("del") => {
+                    let destination = args[2].parse::<IpNet>()
+                        .map_err(|_| HandlerError::new("fake route destination invalid"))?;
+                    state.routes.retain(|value| value.destination != destination);
+                    Ok(Self::success(json!({})))
+                }
+                _ => Err(HandlerError::new(format!("unexpected fake ip command: {args:?}"))),
+            }
+        }
+    }
+
+    fn desired() -> TypedDesiredResource<NetworkSpec> {
+        TypedDesiredResource {
+            id: ResourceId::new("network-api").unwrap(),
+            kind: ResourceKind::Network,
+            revision: 1,
+            spec: NetworkSpec {
+                interface: "eth0".into(),
+                addresses: vec!["198.51.100.20/24".parse().unwrap()],
+                routes: vec![NetworkRouteSpec {
+                    destination: "198.51.100.0/24".parse().unwrap(),
+                    gateway: Some("198.51.100.1".parse().unwrap()),
+                    metric: Some(20),
+                    table: Some(100),
+                }],
+                mtu: Some(1400),
+            },
+        }
+    }
+
+    fn context(
+        desired: &TypedDesiredResource<NetworkSpec>,
+        target: Option<TargetIdentity>,
+    ) -> OperationContext {
+        OperationContext {
+            operation_id: "network-op".into(),
+            idempotency_key: "network-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: Some(HostExecutionContext {
+                platform: "linux".into(),
+                kernel_release: "6.8.0".into(),
+                boot_id: None,
+                namespaces: vec![NamespaceIdentity { kind: "net".into(), inode: 4026531840 }],
+                cgroup_membership: None,
+                observed_at_unix_ms: 0,
+            }),
+            target,
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_restores_network_state_after_partial_route_failure() {
+        let executor = Arc::new(FakeNetworkExecutor::new());
+        executor.fail_route_once.store(true, Ordering::SeqCst);
+        let handler = NetworkInterfaceHandler::new(executor.clone());
+        let desired = desired();
+        let initial_context = context(&desired, None);
+        let before = handler.observe(&desired, &initial_context).await.unwrap().unwrap();
+        let plan = handler.plan(&desired, Some(&before)).unwrap();
+        let context = context(&desired, Some(plan.target.clone()));
+
+        assert!(handler.apply(&desired, &plan, Some(&before), &context).await.is_err());
+        {
+            let state = executor.state.lock().unwrap();
+            assert_eq!(state.mtu, 1400);
+            assert!(state.addresses.contains(&"198.51.100.20/24".parse().unwrap()));
+        }
+
+        handler.rollback(&desired, Some(&before), &context).await.unwrap();
+        let state = executor.state.lock().unwrap();
+        assert_eq!(state.mtu, 1500);
+        assert_eq!(state.addresses, vec!["192.0.2.10/24".parse::<IpNet>().unwrap()]);
+        assert!(state.routes.is_empty());
+    }
+}
