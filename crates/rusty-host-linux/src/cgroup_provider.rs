@@ -36,7 +36,7 @@ impl CgroupV2Handler {
         let metadata = root
             .root_metadata()
             .map_err(|error| HandlerError::new(format!("inspect delegated cgroup root: {error}")))?;
-        if metadata.uid() != unsafe { libc::geteuid() } {
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.permissions().mode() & 0o200 == 0 {
             return Err(HandlerError::new(
                 "delegated cgroup root must be owned by the unprivileged runtime user",
             ));
@@ -176,6 +176,43 @@ impl CgroupV2Handler {
             "pids_max",
             desired.spec.pids_max.map(|value| value.to_string()),
         )
+    }
+
+    fn partial_matches(
+        current: Option<&ObservedResource>,
+        desired: &TypedDesiredResource<CgroupSpec>,
+        before: &ObservedResource,
+    ) -> bool {
+        if desired.spec.state == CgroupState::Absent {
+            return current.is_none();
+        }
+        let Some(current) = current else {
+            return false;
+        };
+        let fields = [
+            (
+                "memory_max",
+                desired.spec.memory_max_bytes.map(|value| value.to_string()),
+            ),
+            (
+                "cpu_max",
+                desired
+                    .spec
+                    .cpu_max_quota
+                    .zip(desired.spec.cpu_max_period)
+                    .map(|(quota, period)| format!("{quota} {period}")),
+            ),
+            (
+                "pids_max",
+                desired.spec.pids_max.map(|value| value.to_string()),
+            ),
+        ];
+        fields.iter().all(|(key, desired_value)| {
+            let current_value = current.attributes.get(*key).and_then(Value::as_str);
+            let before_value = before.attributes.get(*key).and_then(Value::as_str);
+            current_value == before_value
+                || desired_value.as_deref().is_some_and(|value| current_value == Some(value))
+        })
     }
 
     fn restore_before(
@@ -327,7 +364,7 @@ impl TypedResourceHandler for CgroupV2Handler {
                 if current.as_ref().is_some_and(|value| value.fingerprint == before.fingerprint) {
                     return Ok(());
                 }
-                if !Self::desired_matches(current.as_ref(), desired) {
+                if !Self::partial_matches(current.as_ref(), desired, before) {
                     return Err(HandlerError::new(
                         "cgroup target changed outside this operation; refusing rollback",
                     ));
@@ -339,12 +376,9 @@ impl TypedResourceHandler for CgroupV2Handler {
                     })?;
                 }
                 Self::restore_before(&root, desired, before)?;
-            } else if let Some(current) = current {
-                if !Self::desired_matches(Some(&current), desired) {
-                    return Err(HandlerError::new(
-                        "new cgroup target changed outside this operation; refusing rollback",
-                    ));
-                }
+            } else if current.is_some() {
+                // A newly created cgroup is safe to remove only if the kernel
+                // considers it empty; unlinkat(AT_REMOVEDIR) fails otherwise.
                 root.remove_dir(&desired.spec.path).map_err(|error| {
                     HandlerError::new(format!("rollback delegated cgroup creation: {error}"))
                 })?;
