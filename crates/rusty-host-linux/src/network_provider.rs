@@ -484,8 +484,15 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
             }
             self.restore_routes(&desired.spec.interface, &current_routes, &before_routes)?;
 
-            if let Some(mtu) = before.attributes.get("mtu").and_then(Value::as_u64) {
-                let current_mtu = current.attributes.get("mtu").and_then(Value::as_u64);
+            let before_mtu = before.attributes.get("mtu").and_then(Value::as_u64);
+            let current_mtu = current.attributes.get("mtu").and_then(Value::as_u64);
+            let desired_mtu = desired.spec.mtu.map(u64::from);
+            if current_mtu != before_mtu && Some(current_mtu) != desired_mtu {
+                return Err(HandlerError::new(
+                    "network MTU changed outside this operation; refusing rollback",
+                ));
+            }
+            if let Some(mtu) = before_mtu {
                 if current_mtu != Some(mtu) {
                     self.run(vec!["link".into(), "set".into(), "dev".into(), desired.spec.interface.clone(), "mtu".into(), mtu.to_string()])?;
                 }
