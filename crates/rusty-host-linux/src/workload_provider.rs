@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -198,6 +198,11 @@ impl WorkloadAdapter for CommandWorkloadAdapter {
             .map_err(|_| HandlerError::new("managed container spec snapshot is invalid"))?;
         let spec: WorkloadSpec = serde_json::from_slice(&bytes)
             .map_err(|_| HandlerError::new("managed container spec snapshot cannot be decoded"))?;
+        let stored_hash = labels.get("eyval.spec-sha256").and_then(Value::as_str)
+            .ok_or_else(|| HandlerError::new("managed container omitted its spec fingerprint"))?;
+        if spec.state != WorkloadState::Present || stored_hash != fingerprint(&spec) {
+            return Err(HandlerError::new("managed container spec snapshot failed its integrity check"));
+        }
         let container_id = value.get("Id").and_then(Value::as_str)
             .or_else(|| value.get("ID").and_then(Value::as_str))
             .ok_or_else(|| HandlerError::new("container runtime omitted container ID"))?
@@ -274,7 +279,6 @@ impl WorkloadHandler {
                 "container name is managed by a different Eyval resource",
             ));
         }
-        let config = Self::config_spec(&desired.spec);
         let attributes = json!({
             "name": desired.spec.name,
             "container_id": snapshot.container_id,
@@ -284,7 +288,6 @@ impl WorkloadHandler {
             "running": snapshot.running,
             "runtime": format!("{:?}", desired.spec.runtime).to_ascii_lowercase()
         });
-        let _ = config;
         Ok(ObservedResource {
             id: desired.id.clone(),
             kind: ResourceKind::Workload,
@@ -340,8 +343,10 @@ impl WorkloadHandler {
         snapshot: &WorkloadSnapshot,
     ) -> Result<(), HandlerError> {
         let adapter = self.adapter(runtime);
-        if adapter.inspect(name)?.is_some() {
-            adapter.stop(name)?;
+        if let Some(current) = adapter.inspect(name)? {
+            if current.running {
+                adapter.stop(name)?;
+            }
             adapter.remove(name)?;
         }
         adapter.create(&snapshot.spec, resource_id)?;
@@ -413,25 +418,32 @@ impl TypedResourceHandler for WorkloadHandler {
             }
             let adapter = self.adapter(desired.spec.runtime);
             let current = adapter.inspect(&desired.spec.name)?;
-            let current_fingerprint = current.as_ref().map(|snapshot| {
-                fingerprint(&(snapshot.resource_id.clone(), snapshot.spec.clone(), snapshot.running))
-            });
-            let before_fingerprint = before.map(|value| {
-                let resource_id = value.attributes.get("resource_id").and_then(Value::as_str).unwrap_or_default();
-                let spec: WorkloadSpec = serde_json::from_value(
-                    value.attributes.get("spec").cloned().unwrap_or(Value::Null)
-                ).unwrap_or_else(|_| Self::config_spec(&desired.spec));
-                let running = value.attributes.get("running").and_then(Value::as_bool).unwrap_or(false);
-                fingerprint(&(resource_id.to_owned(), spec, running))
-            });
-            if current_fingerprint != before_fingerprint {
+            let matches_before = match (current.as_ref(), before) {
+                (None, None) => true,
+                (Some(snapshot), Some(before)) => {
+                    let before_spec: WorkloadSpec = serde_json::from_value(
+                        before.attributes.get("spec").cloned().unwrap_or(Value::Null)
+                    ).map_err(|_| HandlerError::new("captured workload spec snapshot is invalid"))?;
+                    snapshot.resource_id
+                        == before.attributes.get("resource_id").and_then(Value::as_str).unwrap_or_default()
+                        && snapshot.container_id
+                            == before.attributes.get("container_id").and_then(Value::as_str).unwrap_or_default()
+                        && snapshot.spec == before_spec
+                        && snapshot.running
+                            == before.attributes.get("running").and_then(Value::as_bool).unwrap_or(false)
+                }
+                _ => false,
+            };
+            if !matches_before {
                 return Err(HandlerError::new("workload changed after planning; refusing concurrent mutation"));
             }
 
             match desired.spec.state {
                 WorkloadState::Absent => {
-                    if current.is_some() {
-                        adapter.stop(&desired.spec.name)?;
+                    if let Some(snapshot) = current.as_ref() {
+                        if snapshot.running {
+                            adapter.stop(&desired.spec.name)?;
+                        }
                         adapter.remove(&desired.spec.name)?;
                     }
                     return Ok(());
@@ -497,8 +509,14 @@ impl TypedResourceHandler for WorkloadHandler {
                     }) {
                         return Ok(());
                     }
-                    if current.as_ref().is_some_and(|value| value.resource_id != desired.id.0) {
-                        return Err(HandlerError::new("workload name was taken by an external container; refusing rollback"));
+                    if current.as_ref().is_some_and(|value| {
+                        value.resource_id != desired.id.0
+                            || (value.spec != Self::config_spec(&desired.spec)
+                                && value.spec != previous.spec)
+                    }) {
+                        return Err(HandlerError::new(
+                            "workload name or spec changed outside this operation; refusing rollback",
+                        ));
                     }
                     self.restore_snapshot(desired.spec.runtime, &desired.spec.name, &desired.id.0, &previous)?;
                 }
@@ -507,7 +525,9 @@ impl TypedResourceHandler for WorkloadHandler {
                         if !Self::desired_config_matches(&current, desired) {
                             return Err(HandlerError::new("new workload changed outside this operation; refusing rollback"));
                         }
-                        adapter.stop(&desired.spec.name)?;
+                        if current.running {
+                            adapter.stop(&desired.spec.name)?;
+                        }
                         adapter.remove(&desired.spec.name)?;
                     }
                 }
