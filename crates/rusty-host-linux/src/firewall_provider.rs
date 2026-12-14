@@ -2,7 +2,7 @@ use std::{
     fs::OpenOptions,
     io::Write,
     os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -10,7 +10,7 @@ use rusty_runtime::{
     fingerprint,
     handler::{HandlerError, HandlerFuture, ObservedResource, OperationContext},
     model::{
-        AddressFamily, FirewallAction, FirewallPolicySpec, ResourceKind, ResourceSpecType,
+        FirewallAction, FirewallPolicySpec, ResourceKind, ResourceSpecType,
         TransportProtocol, TypedDesiredResource,
     },
     ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
