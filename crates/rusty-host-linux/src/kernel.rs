@@ -208,6 +208,8 @@ impl LinuxHost {
     /// kernel interfaces are reported as Unknown rather than treated as absent.
     pub fn capability_snapshot(&self, identity: &HostIdentity) -> HostCapabilitySnapshot {
         let mut capabilities = BTreeMap::new();
+        let mut cgroup_v2_available = false;
+        let mut net_admin_state = CapabilityState::Unknown;
         let mut add = |id: &str, state: CapabilityState, source: &str, detail: Option<String>| {
             capabilities.insert(
                 id.to_owned(),
@@ -233,6 +235,7 @@ impl LinuxHost {
                         .and_then(|(_, right)| right.split_whitespace().next())
                         == Some("cgroup2")
                 });
+                cgroup_v2_available = cgroup_v2;
                 add(
                     "host.linux.cgroups.v2",
                     if cgroup_v2 {
@@ -410,6 +413,11 @@ impl LinuxHost {
                     .lines()
                     .find_map(|line| line.strip_prefix("CapEff:"))
                     .and_then(|value| u64::from_str_radix(value.trim(), 16).ok());
+                net_admin_state = match effective {
+                    Some(mask) if mask & (1_u64 << 12) != 0 => CapabilityState::Available,
+                    Some(_) => CapabilityState::Unavailable,
+                    None => CapabilityState::Unknown,
+                };
                 for (id, bit, label) in [
                     (
                         "host.linux.capability.net_admin.effective",
@@ -475,9 +483,7 @@ impl LinuxHost {
             }),
         );
 
-        let net_admin = capabilities
-            .get("host.linux.capability.net_admin.effective")
-            .map(|value| value.state);
+        let net_admin = net_admin_state;
         let nft_binary = ["/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"]
             .iter()
             .any(|path| std::fs::metadata(path).is_ok_and(|metadata| {
@@ -486,9 +492,8 @@ impl LinuxHost {
         let nft_kernel = self.sys_root.join("module/nf_tables").exists()
             || self.proc_root.join("net/netfilter/nf_tables").exists();
         let nft_state = match (nft_binary, net_admin, nft_kernel) {
-            (false, _, _) | (_, Some(CapabilityState::Unavailable), _) => CapabilityState::Unavailable,
-            (true, Some(CapabilityState::Available), true) => CapabilityState::Available,
-            (_, Some(CapabilityState::Unknown), _) | (_, None, _) => CapabilityState::Unknown,
+            (false, _, _) | (_, CapabilityState::Unavailable, _) => CapabilityState::Unavailable,
+            (true, CapabilityState::Available, true) => CapabilityState::Available,
             _ => CapabilityState::Unknown,
         };
         add(
@@ -512,9 +517,7 @@ impl LinuxHost {
         });
         add(
             "host.linux.cgroups.v2.delegated",
-            if cgroup_delegated && capabilities.get("host.linux.cgroups.v2")
-                .is_some_and(|value| value.state == CapabilityState::Available)
-            {
+            if cgroup_delegated && cgroup_v2_available {
                 CapabilityState::Available
             } else {
                 CapabilityState::Unavailable
