@@ -71,9 +71,34 @@ async def run(args):
         configuration=configuration,
         create_protocol=Client,
     ) as client:
-        status, body = await client.get(f"{args.host}:{args.port}", "/")
+        authority = f"{args.host}:{args.port}"
+        status, body = await client.get(authority, "/")
         if status != 200 or b"Rusty Balancer" not in body:
             raise RuntimeError(f"unexpected HTTP/3 response: {status}, {body[:120]!r}")
+
+        if args.overload:
+            # Keep one QUIC connection alive while repeatedly exceeding the
+            # server's single-request admission limit. Each pair must yield
+            # one upstream response and one explicit 503 stream rejection.
+            for attempt in range(20):
+                responses = await asyncio.gather(
+                    client.get(authority, "/slow"),
+                    client.get(authority, "/slow"),
+                )
+                statuses = sorted(item[0] for item in responses)
+                if statuses != [200, 503]:
+                    raise RuntimeError(
+                        f"HTTP/3 overload round {attempt + 1} returned {statuses}, expected [200, 503]"
+                    )
+
+            # Prove that rejected streams did not poison the connection's
+            # stream bookkeeping or prevent later requests on that connection.
+            recovered_status, recovered_body = await client.get(authority, "/")
+            if recovered_status != 200 or b"Rusty Balancer" not in recovered_body:
+                raise RuntimeError(
+                    f"HTTP/3 connection did not recover after overload: {recovered_status}"
+                )
+
         sys.stdout.buffer.write(body + b"\n3\n")
 
 
@@ -82,5 +107,6 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--ca-certs", required=True)
+    parser.add_argument("--overload", action="store_true")
     arguments = parser.parse_args()
-    asyncio.run(asyncio.wait_for(run(arguments), timeout=4))
+    asyncio.run(asyncio.wait_for(run(arguments), timeout=15))
