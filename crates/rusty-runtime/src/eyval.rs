@@ -10,7 +10,7 @@ use crate::{
     handler::{
         AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionAuthorizer,
     },
-    model::{ResourceId, ResourceKind},
+    model::ResourceId,
     transaction::OperationAction,
 };
 use serde::Deserialize;
@@ -132,6 +132,7 @@ pub struct EyvalLocalIdentity {
 pub struct EyvalExecutionAuthorizer {
     operation: EyvalOperationEnvelope,
     caller: EyvalCallerContext,
+    attempt_id: String,
     local_identity: EyvalLocalIdentity,
     mutations_enabled: bool,
 }
@@ -140,12 +141,16 @@ impl EyvalExecutionAuthorizer {
     pub fn new(
         operation: EyvalOperationEnvelope,
         caller: EyvalCallerContext,
+        attempt_id: impl Into<String>,
         local_identity: EyvalLocalIdentity,
         mutations_enabled: bool,
     ) -> Result<Self, AuthorizationError> {
+        let attempt_id = attempt_id.into();
+        validate_identifier(&attempt_id, "attemptId")?;
         let value = Self {
             operation,
             caller,
+            attempt_id,
             local_identity,
             mutations_enabled,
         };
@@ -268,7 +273,7 @@ impl EyvalExecutionAuthorizer {
         let operation = &self.operation;
         let target = only_target(&operation.targets)?;
         if request.operation_id.as_deref() != Some(operation.operation_id.as_str())
-            || request.attempt_id.as_deref().is_none_or(str::is_empty)
+            || request.attempt_id.as_deref() != Some(self.attempt_id.as_str())
             || request.idempotency_key.as_deref() != operation.idempotency_key.as_deref()
         {
             return Err(denied("Rusty operation/attempt correlation does not match the Eyval dispatch"));
@@ -347,7 +352,7 @@ mod tests {
     use crate::{
         handler::ExecutionPrincipal,
         host::{TargetIdentity, TargetScope},
-        model::DesiredResource,
+        model::{DesiredResource, ResourceKind},
         transaction::OperationCorrelation,
     };
     use serde_json::json;
@@ -479,6 +484,7 @@ mod tests {
         let authorizer = EyvalExecutionAuthorizer::new(
             operation(),
             caller(),
+            "attempt-1",
             identity(),
             false,
         ).unwrap();
@@ -502,6 +508,7 @@ mod tests {
         let authorizer = EyvalExecutionAuthorizer::new(
             operation(),
             caller(),
+            "attempt-1",
             identity(),
             true,
         ).unwrap();
