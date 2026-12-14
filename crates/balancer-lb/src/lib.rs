@@ -479,6 +479,53 @@ mod tests {
         assert!(pool.acquire(b"").is_none());
     }
 
+
+    #[test]
+    fn active_probe_must_wait_for_passive_cooldown_before_reverification() {
+        let pool = single_endpoint_pool();
+        let endpoint = &pool.endpoints()[0];
+        endpoint.observe_success();
+        for _ in 0..3 {
+            endpoint.observe_failure();
+        }
+
+        endpoint.set_healthy(true);
+        assert!(!endpoint.is_healthy());
+        assert!(!endpoint.has_verification());
+
+        expire_passive_cooldown(endpoint);
+        endpoint.set_healthy(true);
+        assert!(endpoint.is_healthy());
+        assert!(endpoint.has_verification());
+        assert!(endpoint.is_ready());
+    }
+
+    #[test]
+    fn late_half_open_lease_drop_cannot_release_a_newer_trial() {
+        let pool = single_endpoint_pool();
+        let endpoint = &pool.endpoints()[0];
+        for _ in 0..3 {
+            endpoint.observe_failure();
+        }
+        expire_passive_cooldown(endpoint);
+        let old_trial = pool.acquire(b"").unwrap();
+
+        // A successful independent observation completes the first trial,
+        // but the lease is deliberately retained to exercise a late drop.
+        endpoint.observe_success();
+        for _ in 0..3 {
+            endpoint.observe_failure();
+        }
+        expire_passive_cooldown(endpoint);
+        let current_trial = pool.acquire(b"").unwrap();
+
+        drop(old_trial);
+        assert!(pool.acquire(b"").is_none());
+        endpoint.observe_success();
+        drop(current_trial);
+        assert!(endpoint.is_ready());
+    }
+
     #[test]
     fn hash_affinity_and_failover() {
         let p = pool(Algorithm::ConsistentHash);
