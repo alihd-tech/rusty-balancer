@@ -11,6 +11,7 @@ use crate::{
     transaction::OperationAction,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -106,7 +107,9 @@ pub struct EyvalOperationEnvelope {
     pub targets: Vec<EyvalResourceReference>,
     pub authority: EyvalAuthorityContext,
     pub submitted_at: String,
+    pub offline_authority_grant: Option<Value>,
     pub idempotency_key: Option<String>,
+    pub parent_operation_id: Option<String>,
     pub desired_generation: Option<String>,
 }
 
@@ -221,6 +224,9 @@ impl EyvalExecutionAuthorizer {
         validate_identifier(&target.id, "target.id")?;
         validate_identifier(&self.caller.session_id, "sessionId")?;
 
+        if operation.offline_authority_grant.is_some() {
+            return Err(denied("signed offline grants are not enabled for this host-runtime integration"));
+        }
         if operation.authority.decision.outcome != "allow" {
             return Err(denied("Eyval authorization decision is not allow"));
         }
@@ -264,7 +270,10 @@ impl EyvalExecutionAuthorizer {
                 ));
             }
         }
-        if evaluated_at > now || submitted_at > now + time::Duration::seconds(30) {
+        if evaluated_at > submitted_at
+            || evaluated_at > now
+            || submitted_at > now + time::Duration::seconds(30)
+        {
             return Err(denied("Eyval authorization timestamps are in the future"));
         }
         if authority.decision.action.domain != operation.capability.domain
@@ -323,10 +332,11 @@ impl EyvalExecutionAuthorizer {
         if let Some(delegation) = &authority.delegation {
             let issued_at = timestamp(&delegation.issued_at)?;
             let expires_at = timestamp(&delegation.expires_at)?;
-            if issued_at > now || expires_at <= now {
+            if issued_at > evaluated_at || expires_at <= evaluated_at || expires_at <= now {
                 return Err(denied("Eyval delegation is not currently valid"));
             }
-            if delegation.delegator != authority.authenticated_principal
+            if authority.initiator.as_ref() != Some(&delegation.delegator)
+                || delegation.delegator != authority.authenticated_principal
                 || delegation.delegate != authority.effective_principal
                 || delegation.administrative_scope != authority.administrative_scope
             {
