@@ -147,37 +147,6 @@ impl CgroupV2Handler {
         Ok(())
     }
 
-    fn desired_matches(
-        current: Option<&ObservedResource>,
-        desired: &TypedDesiredResource<CgroupSpec>,
-    ) -> bool {
-        if desired.spec.state == CgroupState::Absent {
-            return current.is_none();
-        }
-        let Some(current) = current else {
-            return false;
-        };
-        let matches = |name: &str, expected: Option<String>| {
-            expected.is_none_or(|value| {
-                current.attributes.get(name).and_then(Value::as_str) == Some(value.as_str())
-            })
-        };
-        matches(
-            "memory_max",
-            desired.spec.memory_max_bytes.map(|value| value.to_string()),
-        ) && matches(
-            "cpu_max",
-            desired
-                .spec
-                .cpu_max_quota
-                .zip(desired.spec.cpu_max_period)
-                .map(|(quota, period)| format!("{quota} {period}")),
-        ) && matches(
-            "pids_max",
-            desired.spec.pids_max.map(|value| value.to_string()),
-        )
-    }
-
     fn partial_matches(
         current: Option<&ObservedResource>,
         desired: &TypedDesiredResource<CgroupSpec>,
