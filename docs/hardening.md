@@ -24,6 +24,17 @@ The HTTP/3 smoke job uses a certificate-verifying `aioquic` client when an HTTP/
 
 These controls reduce application-level resource and trust risks. They do not provide network-level DDoS protection or eliminate deployment-specific threats.
 
+## Phase 0 correctness regressions
+
+The following failure paths have dedicated regression coverage:
+
+- WebSocket upstream responses that are valid non-101 HTTP responses (including 401 and 403) are forwarded with their status, authentication headers, and body. A completed application response is treated as backend reachability; malformed 101 handshakes, transport errors, and timeouts remain passive failures.
+- HTTP/3 request-admission rejection resolves the pending request resolver, sends an explicit 503 response, stops request-body reception, and finishes the response stream. The HTTP/3 smoke test repeats overload on one persistent QUIC connection and verifies that a later request still succeeds.
+- Cache population applies response_idle_ms to each body-frame read, not the total transfer duration. The body remains bounded by the configured cache size, and a stalled frame still produces a 504.
+- Passive endpoint ejection clears verification and routing health. After cooldown, a single half-open trial is admitted; successful observation or a successful active probe restores readiness, while failure restarts cooldown. Dropping a cancelled trial releases only its own generation-scoped slot.
+
+Run cargo test --locked --workspace for unit regressions and bash scripts/http3-smoke.sh with aioquic installed for persistent-connection overload/recovery coverage.
+
 ## Dependency exceptions
 
 Review `.cargo/audit.toml` whenever dependencies change. The two unmaintained-only exceptions should be removed when compatible maintained dependency paths become available. Do not broaden the exception policy to suppress security vulnerability advisories.
