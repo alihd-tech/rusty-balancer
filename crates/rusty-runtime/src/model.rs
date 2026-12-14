@@ -676,7 +676,7 @@ pub enum WorkloadState {
     Absent,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkloadTransportProtocol {
     Tcp,
@@ -745,13 +745,17 @@ impl ResourceSpecType for WorkloadSpec {
         if self.ports.len() > 64 {
             return Err("workload may expose at most 64 ports".into());
         }
-        let mut ports = self.ports.clone();
-        ports.sort_by_key(|port| (port.host_ip, port.host_port, port.container_port));
-        ports.dedup();
-        if ports.len() != self.ports.len()
+        let mut bindings = self
+            .ports
+            .iter()
+            .map(|port| (port.host_ip, port.host_port, port.protocol))
+            .collect::<Vec<_>>();
+        bindings.sort();
+        bindings.dedup();
+        if bindings.len() != self.ports.len()
             || self.ports.iter().any(|port| port.host_port == 0 || port.container_port == 0)
         {
-            return Err("workload ports must be unique and use nonzero host/container ports".into());
+            return Err("workload host-port bindings must be unique and use nonzero host/container ports".into());
         }
         if self.memory_max_bytes == Some(0)
             || self.cpu_quota_percent.is_some_and(|value| !(1..=10_000).contains(&value))
@@ -1068,6 +1072,107 @@ mod tests {
         let mut invalid = desired;
         invalid.revision = 0;
         assert!(invalid.validate().is_err());
+    }
+
+
+    #[test]
+    fn network_routes_validate_gateway_family_and_duplicate_entries() {
+        let valid = serde_json::json!({
+            "interface": "eth0",
+            "addresses": [],
+            "routes": [{
+                "destination": "192.0.2.0/24",
+                "gateway": "192.0.2.1",
+                "metric": 10,
+                "table": 100
+            }],
+            "mtu": null
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Network, &valid).is_ok());
+
+        let mut invalid = valid.clone();
+        invalid["routes"][0]["gateway"] = serde_json::json!("2001:db8::1");
+        assert!(ResourceSpec::decode(ResourceKind::Network, &invalid).is_err());
+    }
+
+    #[test]
+    fn filesystem_specs_are_scoped_and_reject_path_traversal() {
+        let valid = serde_json::json!({
+            "path": "services/nginx.conf",
+            "state": "present",
+            "content": "worker_processes auto;",
+            "mode": 384
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Filesystem, &valid).is_ok());
+
+        for path in ["/etc/passwd", "../outside", "services/../outside", "services//nginx.conf"] {
+            let mut invalid = valid.clone();
+            invalid["path"] = serde_json::json!(path);
+            assert!(ResourceSpec::decode(ResourceKind::Filesystem, &invalid).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn cgroup_specs_require_complete_limits_and_safe_relative_paths() {
+        let valid = serde_json::json!({
+            "path": "workers/api",
+            "state": "present",
+            "memory_max_bytes": 536870912,
+            "cpu_max_quota": 50000,
+            "cpu_max_period": 100000,
+            "pids_max": 128
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Cgroup, &valid).is_ok());
+
+        let mut invalid = valid.clone();
+        invalid["cpu_max_period"] = serde_json::Value::Null;
+        assert!(ResourceSpec::decode(ResourceKind::Cgroup, &invalid).is_err());
+        invalid["path"] = serde_json::json!("../host");
+        assert!(ResourceSpec::decode(ResourceKind::Cgroup, &invalid).is_err());
+    }
+
+    #[test]
+    fn workload_specs_require_immutable_images_and_safe_port_bindings() {
+        let valid = serde_json::json!({
+            "runtime": "docker",
+            "name": "eyval-api",
+            "image": "registry.example.test/eyval/api",
+            "image_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "state": "running",
+            "ports": [{
+                "host_ip": "127.0.0.1",
+                "host_port": 8080,
+                "container_port": 8080,
+                "protocol": "tcp"
+            }],
+            "memory_max_bytes": 536870912,
+            "cpu_quota_percent": 100,
+            "pids_max": 128
+        });
+        assert!(ResourceSpec::decode(ResourceKind::Workload, &valid).is_ok());
+
+        let mut invalid = valid.clone();
+        invalid["image_digest"] = serde_json::json!("latest");
+        assert!(ResourceSpec::decode(ResourceKind::Workload, &invalid).is_err());
+        invalid = valid;
+        invalid["ports"][0]["host_port"] = serde_json::json!(0);
+        assert!(ResourceSpec::decode(ResourceKind::Workload, &invalid).is_err());
+    }
+
+    #[test]
+    fn firewall_specs_are_restricted_to_the_eyval_owned_namespace() {
+        let valid = serde_json::json!({
+            "family": "ipv4",
+            "table": "eyval_api",
+            "chain": "eyval_input",
+            "default_action": "drop",
+            "rules": []
+        });
+        assert!(ResourceSpec::decode(ResourceKind::FirewallPolicy, &valid).is_ok());
+
+        let mut invalid = valid;
+        invalid["table"] = serde_json::json!("filter");
+        assert!(ResourceSpec::decode(ResourceKind::FirewallPolicy, &invalid).is_err());
     }
 
     #[test]
