@@ -73,6 +73,16 @@ impl ScopedRoot {
         &self.path
     }
 
+    pub(crate) fn root_metadata(&self) -> io::Result<Metadata> {
+        // SAFETY: dup returns a new descriptor referring to the same live root.
+        let fd = unsafe { libc::dup(self.root.as_raw_fd()) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd was returned by dup and ownership is transferred here.
+        unsafe { File::from_raw_fd(fd) }.metadata()
+    }
+
     pub(crate) fn validate_path(path: &str, max_len: usize) -> io::Result<()> {
         if path.is_empty()
             || path.len() > max_len
