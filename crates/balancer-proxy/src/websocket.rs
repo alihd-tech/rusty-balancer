@@ -119,8 +119,18 @@ pub async fn forward(
             return StatusCode::GATEWAY_TIMEOUT.into_response();
         }
     };
-    if response.status() != StatusCode::SWITCHING_PROTOCOLS
-        || !token(response.headers(), header::CONNECTION, "upgrade")
+    // A non-101 response is a valid HTTP application response, not a failed
+    // WebSocket handshake. Preserve authentication and policy rejections (401,
+    // 403, 429, etc.) and count the completed upstream response as reachability.
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        lease.endpoint().observe_success();
+        let (mut parts, body) = response.into_parts();
+        strip_hop_headers(&mut parts.headers);
+        return Response::from_parts(parts, Body::new(body));
+    }
+    // A 101 response must satisfy the complete WebSocket handshake contract.
+    // Malformed upgrade responses remain upstream protocol failures.
+    if !token(response.headers(), header::CONNECTION, "upgrade")
         || !single(response.headers(), "upgrade")
             .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
         || !single(response.headers(), "sec-websocket-accept")
@@ -184,5 +194,99 @@ mod tests {
             HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
         );
         assert!(expected_accept(&h).is_none());
+    }
+
+    #[tokio::test]
+    async fn forwards_valid_authentication_rejections_without_marking_backend_failed() {
+        use balancer_config::{Algorithm, EndpointConfig, PoolConfig};
+        use std::sync::Arc;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            sync::Semaphore,
+        };
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = upstream.local_addr().unwrap();
+        let backend = tokio::spawn(async move {
+            for (status, reason) in [
+                (401u16, "Unauthorized"),
+                (403u16, "Forbidden"),
+                (401u16, "Unauthorized"),
+            ] {
+                let (mut socket, _) = upstream.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                loop {
+                    socket.read_exact(&mut byte).await.unwrap();
+                    request.push(byte[0]);
+                    if request.ends_with(b"\\r\\n\\r\\n") {
+                        break;
+                    }
+                    assert!(request.len() < 16 * 1024, "upstream request headers exceeded bound");
+                }
+                let body = "authentication required";
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\\r\\nContent-Length: {}\\r\\nWWW-Authenticate: Basic realm=\\\"eyval\\\"\\r\\nConnection: close\\r\\n\\r\\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let pool = Pool::new(&PoolConfig {
+            algorithm: Algorithm::RoundRobin,
+            health: None,
+            endpoints: vec![EndpointConfig {
+                url: format!("http://{address}"),
+                weight: 1,
+            }],
+        });
+        let endpoint = Arc::clone(&pool.endpoints()[0]);
+        let client = super::super::client();
+        let permits = Arc::new(Semaphore::new(1));
+
+        for expected_status in [401, 403, 401] {
+            let request = Request::builder()
+                .method(Method::GET)
+                .version(Version::HTTP_11)
+                .uri("/private/socket")
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .unwrap();
+            let permit = permits.clone().acquire_owned().await.unwrap();
+            let response = forward(
+                &client,
+                &pool,
+                request,
+                ForwardOptions {
+                    peer: "127.0.0.1".parse().unwrap(),
+                    host: Some("example.test".into()),
+                    secure: false,
+                    deadline: Duration::from_secs(2),
+                    max_lifetime: Duration::from_secs(5),
+                },
+                permit,
+            )
+            .await;
+
+            assert_eq!(response.status().as_u16(), expected_status);
+            assert_eq!(
+                response.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+                "Basic realm=\\\"eyval\\\""
+            );
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], b"authentication required");
+        }
+
+        backend.await.unwrap();
+        assert!(endpoint.is_healthy());
+        assert!(endpoint.has_verification());
+        assert!(endpoint.is_ready());
     }
 }
