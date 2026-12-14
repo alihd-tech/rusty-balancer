@@ -9,7 +9,6 @@ use std::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
             ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -93,6 +92,10 @@ impl ScopedRoot {
 
     fn open_relative(&self, path: &str, flags: i32, mode: u32) -> io::Result<File> {
         Self::validate_path(path, 4096)?;
+        self.open_relative_unchecked(path, flags, mode)
+    }
+
+    fn open_relative_unchecked(&self, path: &str, flags: i32, mode: u32) -> io::Result<File> {
         let c_path = CString::new(path)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "relative path contains NUL"))?;
         let how = OpenHow {
@@ -122,7 +125,11 @@ impl ScopedRoot {
         Self::validate_path(path, 4096)?;
         let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
         let parent = if parent.is_empty() { "." } else { parent };
-        let parent_file = self.open_relative(parent, libc::O_PATH | libc::O_DIRECTORY, 0)?;
+        let parent_file = if parent == "." {
+            self.open_relative_unchecked(".", libc::O_PATH | libc::O_DIRECTORY, 0)?
+        } else {
+            self.open_relative(parent, libc::O_PATH | libc::O_DIRECTORY, 0)?
+        };
         let name = CString::new(name)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "filename contains NUL"))?;
         Ok((parent_file, name))
@@ -272,7 +279,7 @@ impl ScopedRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     fn temp_root() -> PathBuf {
         let path = std::env::temp_dir().join(format!(
