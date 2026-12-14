@@ -452,7 +452,21 @@ impl TargetIdentity {
         match (&self.resource_kind, &self.scope) {
             (ResourceKind::Service, TargetScope::SystemdUnit { .. })
             | (ResourceKind::Process, TargetScope::SystemdProcess { .. })
-            | (ResourceKind::Filesystem, TargetScope::FilesystemRoot { .. }) => {}
+            | (ResourceKind::Network, TargetScope::NetworkInterface { .. })
+            | (ResourceKind::Cgroup, TargetScope::Cgroup { .. })
+            | (ResourceKind::Filesystem, TargetScope::FilesystemRoot { .. })
+            | (
+                ResourceKind::FirewallPolicy | ResourceKind::Workload
+                | ResourceKind::ProxyRoute | ResourceKind::RuntimeConfig,
+                TargetScope::Host,
+            ) => {}
+            (ResourceKind::Network, _)
+            | (ResourceKind::Cgroup, _)
+            | (ResourceKind::Filesystem, _)
+            | (ResourceKind::FirewallPolicy, _)
+            | (ResourceKind::Workload, _) => {
+                return Err("target scope does not match the resource kind".into());
+            }
             (_, TargetScope::SystemdUnit { .. } | TargetScope::SystemdProcess { .. }) => {
                 return Err("systemd target scope does not match the resource kind".into());
             }
