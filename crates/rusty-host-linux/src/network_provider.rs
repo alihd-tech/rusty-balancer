@@ -1,8 +1,7 @@
 use std::{
+    ffi::OsString,
     net::IpAddr,
-    os::unix::process::ExitStatusExt,
-    path::{Path, PathBuf},
-    process::ExitStatus,
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -12,7 +11,7 @@ use serde_json::{json, Value};
 use rusty_runtime::{
     fingerprint,
     handler::{HandlerError, HandlerFuture, ObservedResource, OperationContext},
-    host::{HostExecutionContext, TargetIdentity, TargetScope},
+    host::{TargetIdentity, TargetScope},
     model::{
         NetworkRouteSpec, NetworkSpec, ResourceKind, ResourceSpecType, TypedDesiredResource,
     },
@@ -57,7 +56,7 @@ impl Default for CommandNetworkExecutor {
 
 impl NetworkExecutor for CommandNetworkExecutor {
     fn run(&self, args: &[String]) -> Result<NetworkCommandOutput, HandlerError> {
-        let args = args.iter().map(Into::into).collect::<Vec<_>>();
+        let args = args.iter().map(OsString::from).collect::<Vec<_>>();
         let output = command::run_os(&self.binary, &args, COMMAND_TIMEOUT, MAX_OUTPUT)
             .map_err(|error| HandlerError::new(format!("iproute2 command failed: {error}")))?;
         Ok(NetworkCommandOutput {
@@ -129,15 +128,17 @@ impl NetworkInterfaceHandler {
     ) -> Result<Option<ObservedResource>, HandlerError> {
         let interface = desired.spec.interface.clone();
         let address_output = self.executor.run(&[
+            "-j".into(),
             "address".into(),
             "show".into(),
             "dev".into(),
             interface.clone(),
-            "-j".into(),
         ])?;
         if !address_output.success {
             let stderr = String::from_utf8_lossy(&address_output.stderr);
-            if stderr.contains("Device") && stderr.contains("not found") {
+            if (stderr.contains("Device") && stderr.contains("not found"))
+                || stderr.contains("does not exist")
+            {
                 return Ok(None);
             }
             return Err(HandlerError::new(format!(
