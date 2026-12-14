@@ -487,7 +487,8 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
             let before_mtu = before.attributes.get("mtu").and_then(Value::as_u64);
             let current_mtu = current.attributes.get("mtu").and_then(Value::as_u64);
             let desired_mtu = desired.spec.mtu.map(u64::from);
-            if current_mtu != before_mtu && Some(current_mtu) != desired_mtu {
+            let matches_desired_mtu = desired_mtu.is_some() && current_mtu == desired_mtu;
+            if current_mtu != before_mtu && !matches_desired_mtu {
                 return Err(HandlerError::new(
                     "network MTU changed outside this operation; refusing rollback",
                 ));
