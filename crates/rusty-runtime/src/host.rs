@@ -219,6 +219,11 @@ pub enum TargetScope {
         device: u64,
         inode: u64,
     },
+    FilesystemRoot {
+        path: String,
+        device: u64,
+        inode: u64,
+    },
     SystemdUnit {
         unit: String,
         invocation_id: Option<String>,
@@ -313,6 +318,29 @@ impl TargetScope {
                 {
                     return Err(
                         "cgroup target requires a normalized absolute path and filesystem identity"
+                            .into(),
+                    );
+                }
+                Ok(())
+            }
+            Self::FilesystemRoot {
+                path,
+                device,
+                inode,
+            } => {
+                let invalid_segment = path != "/"
+                    && path
+                        .split('/')
+                        .skip(1)
+                        .any(|segment| segment.is_empty() || segment == "." || segment == "..");
+                if !path.starts_with('/')
+                    || path.len() > 4096
+                    || invalid_segment
+                    || *device == 0
+                    || *inode == 0
+                {
+                    return Err(
+                        "filesystem root target requires a normalized absolute path and filesystem identity"
                             .into(),
                     );
                 }
@@ -423,9 +451,13 @@ impl TargetIdentity {
         self.scope.validate()?;
         match (&self.resource_kind, &self.scope) {
             (ResourceKind::Service, TargetScope::SystemdUnit { .. })
-            | (ResourceKind::Process, TargetScope::SystemdProcess { .. }) => {}
+            | (ResourceKind::Process, TargetScope::SystemdProcess { .. })
+            | (ResourceKind::Filesystem, TargetScope::FilesystemRoot { .. }) => {}
             (_, TargetScope::SystemdUnit { .. } | TargetScope::SystemdProcess { .. }) => {
                 return Err("systemd target scope does not match the resource kind".into());
+            }
+            (_, TargetScope::FilesystemRoot { .. }) => {
+                return Err("filesystem root target scope does not match the resource kind".into());
             }
             _ => {}
         }
@@ -434,6 +466,7 @@ impl TargetIdentity {
             TargetScope::NetworkInterface { name, .. } => format!("netdev:{name}"),
             TargetScope::Process { pid, .. } => format!("pid:{pid}"),
             TargetScope::Cgroup { path, .. } => format!("cgroup:{path}"),
+            TargetScope::FilesystemRoot { path, .. } => format!("filesystem-root:{path}"),
             TargetScope::SystemdUnit { unit, .. } => format!("systemd:{unit}"),
             TargetScope::SystemdProcess { unit, .. } => format!("systemd-process:{unit}"),
         };
