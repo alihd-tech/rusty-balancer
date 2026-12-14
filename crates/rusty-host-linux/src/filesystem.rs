@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io,
     os::unix::fs::MetadataExt,
     path::PathBuf,
@@ -104,18 +105,23 @@ impl ScopedFilesystemHandler {
         };
         let content = String::from_utf8(bytes)
             .map_err(|_| HandlerError::new("managed filesystem resource is not valid UTF-8"))?;
-        let attributes = json!({
+        let attribute_value = json!({
             "path": desired.spec.path,
             "content": content,
             "mode": metadata.mode() & 0o777,
             "device": metadata.dev(),
             "inode": metadata.ino()
         });
+        let attributes = attribute_value
+            .as_object()
+            .expect("filesystem observation attributes are an object")
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>();
         Ok(Some(ObservedResource {
             id: desired.id.clone(),
             kind: ResourceKind::Filesystem,
-            revision: desired.revision,
-            fingerprint: fingerprint(&attributes),
+            fingerprint: fingerprint(&attribute_value),
             healthy: true,
             attributes,
         }))
