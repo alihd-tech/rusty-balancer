@@ -90,7 +90,24 @@ async fn connection(
             accepted=h3.accept()=>{
                 match accepted? {
                     Some(resolver)=>{
-                        let Ok(permit)=requests.clone().try_acquire_owned() else{drop(resolver);continue;};
+                        let Ok(permit)=requests.clone().try_acquire_owned() else {
+                            // Dropping an unresolved RequestResolver leaves the
+                            // h3 stream lifecycle incomplete in the pinned h3
+                            // version. Resolve it into a RequestStream and
+                            // explicitly reject/reset that stream instead.
+                            let deadline = Duration::from_millis(cfg.request_timeout_ms);
+                            tasks.spawn(async move {
+                                let _ = tokio::time::timeout(deadline, async move {
+                                    let (_request, mut stream) = resolver
+                                        .resolve_request()
+                                        .await
+                                        .map_err(anyhow::Error::from)?;
+                                    reject(&mut stream, StatusCode::SERVICE_UNAVAILABLE).await
+                                })
+                                .await;
+                            });
+                            continue;
+                        };
                         let router=router.clone();let cfg=cfg.clone();
                         tasks.spawn(async move {
                             let _permit=permit;

@@ -237,7 +237,9 @@ pub async fn health_worker(client: HttpClient, endpoint: Arc<Endpoint>, config: 
             successes = successes.saturating_add(1);
             if successes >= config.healthy_threshold && !endpoint.is_healthy() {
                 endpoint.set_healthy(true);
-                tracing::info!(upstream = %endpoint.origin, "upstream recovered");
+                if endpoint.is_healthy() {
+                    tracing::info!(upstream = %endpoint.origin, "upstream recovered");
+                }
             }
         } else {
             successes = 0;

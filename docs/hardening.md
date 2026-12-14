@@ -8,7 +8,7 @@ The repository commits `Cargo.lock` and CI uses locked Cargo operations. Formatt
 
 The RustSec policy in `.cargo/audit.toml` narrowly exempts two unmaintained-dependency notices for which no fixed version is currently available: the transitive `chrono` dependency through `rustls-acme`, and the direct `rustls-pemfile` dependency. These are tracked dependency-maintenance items. Vulnerability advisories remain blocking.
 
-The HTTP/3 smoke job uses a certificate-verifying `aioquic` client when an HTTP/3-enabled curl is unavailable. The smoke test is a required verification step for changes to HTTP/3 behavior.
+CI installs a certificate-verifying `aioquic` client for HTTP/3 smoke coverage, including repeated request-admission overload and persistent-connection recovery. HTTP/3-enabled curl remains a basic local fallback when `aioquic` is unavailable. The smoke test is a required verification step for changes to HTTP/3 behavior.
 
 ## Implemented controls
 
@@ -23,6 +23,17 @@ The HTTP/3 smoke job uses a certificate-verifying `aioquic` client when an HTTP/
 - Management configuration mutations use revision checks and immutable runtime generations.
 
 These controls reduce application-level resource and trust risks. They do not provide network-level DDoS protection or eliminate deployment-specific threats.
+
+## Phase 0 correctness regressions
+
+The following failure paths have dedicated regression coverage:
+
+- WebSocket upstream responses that are valid non-101 HTTP responses (including 401 and 403) are forwarded with their status, authentication headers, and body. A completed application response is treated as backend reachability; malformed 101 handshakes, transport errors, and timeouts remain passive failures.
+- HTTP/3 request-admission rejection resolves the pending request resolver, sends an explicit 503 response, stops request-body reception, and finishes the response stream. The HTTP/3 smoke test repeats overload on one persistent QUIC connection and verifies that a later request still succeeds.
+- Cache population applies response_idle_ms between non-empty body data frames, not to the total transfer duration. Empty frames and trailers do not reset the idle deadline. The body remains bounded by the configured cache size, and a stalled frame still produces a 504.
+- Passive endpoint ejection clears verification and routing health. After cooldown, a single half-open trial is admitted; successful observation or a successful active probe restores readiness, while failure restarts cooldown. Dropping a cancelled trial releases only its own generation-scoped slot.
+
+Run cargo test --locked --workspace for unit regressions and bash scripts/http3-smoke.sh with aioquic installed for persistent-connection overload/recovery coverage.
 
 ## Dependency exceptions
 

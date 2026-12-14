@@ -10,7 +10,11 @@ balancer-config.workspace = true
 bytes.workspace = true
 http.workspace = true
 http-body.workspace = true
+http-body-util.workspace = true
 httpdate.workspace = true
 ipnet.workspace = true
 tokio.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
