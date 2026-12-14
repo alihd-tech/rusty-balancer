@@ -120,7 +120,8 @@ pub struct EyvalCallerContext {
     pub session_id: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalLocalIdentity {
     pub installation_id: String,
     pub host_id: String,
