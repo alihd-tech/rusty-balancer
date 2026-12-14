@@ -552,7 +552,10 @@ impl LinuxHost {
         );
 
         let socket_writable = |path: &Path| {
-            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
+            if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket()) {
+                return false;
+            }
             let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
                 return false;
             };
