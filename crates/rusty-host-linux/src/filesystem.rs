@@ -312,3 +312,125 @@ impl TypedResourceHandler for ScopedFilesystemHandler {
         })
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_runtime::{
+        handler::{ExecutionPrincipal, OperationContext},
+        model::ResourceId,
+        transaction::OperationAction,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    fn root() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "eyval-filesystem-provider-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    fn desired(content: &str) -> TypedDesiredResource<FilesystemSpec> {
+        TypedDesiredResource {
+            id: ResourceId::new("managed-service-config").unwrap(),
+            kind: ResourceKind::Filesystem,
+            revision: 1,
+            spec: FilesystemSpec {
+                path: "services/api.conf".into(),
+                state: FilesystemState::Present,
+                content: Some(content.into()),
+                mode: Some(0o600),
+            },
+        }
+    }
+
+    fn context(
+        desired: &TypedDesiredResource<FilesystemSpec>,
+        target: TargetIdentity,
+    ) -> OperationContext {
+        OperationContext {
+            operation_id: "filesystem-op".into(),
+            idempotency_key: "filesystem-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: Some(target),
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_removes_a_file_created_by_the_failed_operation() {
+        let root_path = root();
+        let handler = ScopedFilesystemHandler::new(&root_path);
+        let desired = desired("version=1\n");
+        let empty_context = OperationContext {
+            operation_id: "filesystem-op".into(),
+            idempotency_key: "filesystem-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: None,
+        };
+        let before = handler.observe(&desired, &empty_context).await.unwrap();
+        assert!(before.is_none());
+        let plan = handler.plan(&desired, before.as_ref()).unwrap();
+        let context = context(&desired, plan.target.clone());
+
+        handler.apply(&desired, &plan, before.as_ref(), &context).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("services/api.conf")).unwrap(),
+            "version=1\n"
+        );
+        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        assert!(!root_path.join("services/api.conf").exists());
+        std::fs::remove_dir_all(root_path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rollback_restores_previous_content_and_mode_after_update() {
+        let root_path = root();
+        std::fs::create_dir(root_path.join("services")).unwrap();
+        std::fs::write(root_path.join("services/api.conf"), "version=old\n").unwrap();
+        std::fs::set_permissions(
+            root_path.join("services/api.conf"),
+            std::fs::Permissions::from_mode(0o640),
+        ).unwrap();
+        let handler = ScopedFilesystemHandler::new(&root_path);
+        let desired = desired("version=new\n");
+        let empty_context = OperationContext {
+            operation_id: "filesystem-op".into(),
+            idempotency_key: "filesystem-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: None,
+        };
+        let before = handler.observe(&desired, &empty_context).await.unwrap();
+        assert!(before.is_some());
+        let plan = handler.plan(&desired, before.as_ref()).unwrap();
+        let context = context(&desired, plan.target.clone());
+
+        handler.apply(&desired, &plan, before.as_ref(), &context).await.unwrap();
+        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("services/api.conf")).unwrap(),
+            "version=old\n"
+        );
+        assert_eq!(
+            std::fs::metadata(root_path.join("services/api.conf")).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        std::fs::remove_dir_all(root_path).unwrap();
+    }
+}
