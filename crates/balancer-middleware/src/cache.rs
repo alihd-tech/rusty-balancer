@@ -401,8 +401,6 @@ mod tests {
         assert!(cache.get("progressing-stream").is_some());
     }
 
-
-
     #[tokio::test]
     async fn empty_frames_do_not_reset_the_cache_idle_timeout() {
         let cache = Cache::new(CacheConfig {
