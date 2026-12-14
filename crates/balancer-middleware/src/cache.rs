@@ -1,9 +1,9 @@
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     response::Response,
 };
 use balancer_config::CacheConfig;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use http_body::Body as HttpBody;
 use std::{
@@ -119,6 +119,38 @@ fn freshness(headers: &HeaderMap, cap: u64) -> Option<(u64, Duration)> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyCollectionError {
+    IdleTimeout,
+    ReadFailure,
+    TooLarge,
+}
+
+/// Collect a response body with a timeout on each individual frame read.
+/// The deadline is therefore reset whenever upstream data makes progress.
+async fn collect_body_with_idle_timeout(
+    body: Body,
+    idle_timeout: Duration,
+    max_body_bytes: usize,
+) -> Result<Bytes, BodyCollectionError> {
+    let mut body = Box::pin(body);
+    let mut collected = BytesMut::new();
+    loop {
+        let frame = match tokio::time::timeout(idle_timeout, body.frame()).await {
+            Err(_) => return Err(BodyCollectionError::IdleTimeout),
+            Ok(None) => return Ok(collected.freeze()),
+            Ok(Some(Err(_))) => return Err(BodyCollectionError::ReadFailure),
+            Ok(Some(Ok(frame))) => frame,
+        };
+        if let Ok(data) = frame.into_data() {
+            if data.len() > max_body_bytes.saturating_sub(collected.len()) {
+                return Err(BodyCollectionError::TooLarge);
+            }
+            collected.extend_from_slice(&data);
+        }
+    }
+}
+
 impl Cache {
     pub fn new(config: CacheConfig) -> Self {
         Self {
@@ -180,8 +212,8 @@ impl Cache {
             || response
                 .body()
                 .size_hint()
-                .exact()
-                .is_none_or(|n| n > self.config.max_body_bytes as u64)
+                .upper()
+                .is_some_and(|n| n > self.config.max_body_bytes as u64)
         {
             return response;
         }
@@ -198,19 +230,23 @@ impl Cache {
         };
         let at = Instant::now();
         let (parts, body) = response.into_parts();
-        let bytes = match tokio::time::timeout(deadline, to_bytes(body, self.config.max_body_bytes))
-            .await
+        let bytes = match collect_body_with_idle_timeout(
+            body,
+            deadline,
+            self.config.max_body_bytes,
+        )
+        .await
         {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(_)) => {
+            Ok(bytes) => bytes,
+            Err(BodyCollectionError::IdleTimeout) => {
                 return http::Response::builder()
-                    .status(502)
+                    .status(504)
                     .body(Body::empty())
                     .unwrap()
             }
-            Err(_) => {
+            Err(BodyCollectionError::ReadFailure | BodyCollectionError::TooLarge) => {
                 return http::Response::builder()
-                    .status(504)
+                    .status(502)
                     .body(Body::empty())
                     .unwrap()
             }
@@ -325,4 +361,88 @@ mod tests {
                 .unwrap()
         ));
     }
+
+
+    #[tokio::test]
+    async fn cache_idle_timeout_resets_after_each_body_frame() {
+        let cache = Cache::new(CacheConfig {
+            ttl_seconds: 20,
+            max_entries: 2,
+            max_body_bytes: 100,
+        });
+        let stream = futures_util::stream::unfold(0, |index| async move {
+            if index >= 3 {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            Some((
+                Ok::<Bytes, std::io::Error>(Bytes::from_static(b"x")),
+                index + 1,
+            ))
+        });
+        let response = http::Response::builder()
+            .header("date", httpdate::fmt_http_date(SystemTime::now()))
+            .header("cache-control", "public, max-age=30")
+            .body(Body::from_stream(stream))
+            .unwrap();
+
+        // Total transfer time is greater than the idle timeout, but every
+        // inter-frame gap is shorter than it.
+        let stored = cache
+            .store(
+                "progressing-stream".into(),
+                response,
+                Duration::from_millis(70),
+                cache.epoch(),
+            )
+            .await;
+        assert_eq!(stored.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(stored.into_body(), 100)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"xxx");
+        assert!(cache.get("progressing-stream").is_some());
+    }
+
+    #[tokio::test]
+    async fn cache_idle_timeout_fires_when_a_body_frame_stalls() {
+        let cache = Cache::new(CacheConfig {
+            ttl_seconds: 20,
+            max_entries: 2,
+            max_body_bytes: 100,
+        });
+        let stream = futures_util::stream::unfold(0, |index| async move {
+            match index {
+                0 => Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b"first")),
+                    1,
+                )),
+                1 => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Some((
+                        Ok::<Bytes, std::io::Error>(Bytes::from_static(b"second")),
+                        2,
+                    ))
+                }
+                _ => None,
+            }
+        });
+        let response = http::Response::builder()
+            .header("date", httpdate::fmt_http_date(SystemTime::now()))
+            .header("cache-control", "public, max-age=30")
+            .body(Body::from_stream(stream))
+            .unwrap();
+
+        let stored = cache
+            .store(
+                "stalled-stream".into(),
+                response,
+                Duration::from_millis(30),
+                cache.epoch(),
+            )
+            .await;
+        assert_eq!(stored.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert!(cache.get("stalled-stream").is_none());
+    }
+
 }
