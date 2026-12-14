@@ -126,8 +126,8 @@ enum BodyCollectionError {
     TooLarge,
 }
 
-/// Collect a response body with a timeout on each individual frame read.
-/// The deadline is therefore reset whenever upstream data makes progress.
+/// Collect a response body with an idle deadline that is refreshed only by
+/// non-empty data frames. Empty frames and trailers cannot keep a stalled body alive.
 async fn collect_body_with_idle_timeout(
     body: Body,
     idle_timeout: Duration,
@@ -135,18 +135,24 @@ async fn collect_body_with_idle_timeout(
 ) -> Result<Bytes, BodyCollectionError> {
     let mut body = Box::pin(body);
     let mut collected = BytesMut::new();
+    let mut idle_deadline = tokio::time::Instant::now() + idle_timeout;
     loop {
-        let frame = match tokio::time::timeout(idle_timeout, body.frame()).await {
+        let remaining = idle_deadline.saturating_duration_since(tokio::time::Instant::now());
+        let frame = match tokio::time::timeout(remaining, body.frame()).await {
             Err(_) => return Err(BodyCollectionError::IdleTimeout),
             Ok(None) => return Ok(collected.freeze()),
             Ok(Some(Err(_))) => return Err(BodyCollectionError::ReadFailure),
             Ok(Some(Ok(frame))) => frame,
         };
         if let Ok(data) = frame.into_data() {
+            if data.is_empty() {
+                continue;
+            }
             if data.len() > max_body_bytes.saturating_sub(collected.len()) {
                 return Err(BodyCollectionError::TooLarge);
             }
             collected.extend_from_slice(&data);
+            idle_deadline = tokio::time::Instant::now() + idle_timeout;
         }
     }
 }
@@ -402,6 +408,46 @@ mod tests {
             .unwrap();
         assert_eq!(&body[..], b"xxx");
         assert!(cache.get("progressing-stream").is_some());
+    }
+
+
+
+    #[tokio::test]
+    async fn empty_frames_do_not_reset_the_cache_idle_timeout() {
+        let cache = Cache::new(CacheConfig {
+            ttl_seconds: 20,
+            max_entries: 2,
+            max_body_bytes: 100,
+        });
+        let stream = futures_util::stream::unfold(0, |index| async move {
+            if index < 5 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::new()),
+                    index + 1,
+                ))
+            } else {
+                Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b"late")),
+                    index + 1,
+                ))
+            }
+        });
+        let response = http::Response::builder()
+            .header("date", httpdate::fmt_http_date(SystemTime::now()))
+            .header("cache-control", "public, max-age=30")
+            .body(Body::from_stream(stream))
+            .unwrap();
+
+        let stored = cache
+            .store(
+                "empty-frames".into(),
+                response,
+                Duration::from_millis(30),
+                cache.epoch(),
+            )
+            .await;
+        assert_eq!(stored.status(), StatusCode::GATEWAY_TIMEOUT);
     }
 
     #[tokio::test]
