@@ -7,7 +7,10 @@ use crate::{
     host::{HostExecutionContext, HostInspector, TargetIdentity, TargetValidationState},
     model::{DesiredResource, ObservedResource, ResourceId, RuntimeSnapshot},
     store::{StateStore, StoreError},
-    transaction::{OperationAction, OperationAuthorization, OperationCorrelation, OperationPhase, RuntimeOperation},
+    transaction::{
+        OperationAction, OperationAuthorization, OperationCorrelation, OperationPhase,
+        RuntimeOperation,
+    },
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -201,9 +204,10 @@ impl<S: StateStore> ReconcileEngine<S> {
 
             let operation_id = operation_id(resource);
             let previous_operation = snapshot.operations.get(&operation_id).cloned();
-            if let (Some(correlation), Some(previous)) =
-                (self.operation_correlation.as_ref(), previous_operation.as_ref())
-            {
+            if let (Some(correlation), Some(previous)) = (
+                self.operation_correlation.as_ref(),
+                previous_operation.as_ref(),
+            ) {
                 if !previous.phase.is_terminal()
                     && previous.external_operation_id.as_deref()
                         != Some(correlation.operation_id.as_str())
