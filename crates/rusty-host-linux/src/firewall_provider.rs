@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::OpenOptions,
     io::Write,
     os::unix::fs::OpenOptionsExt,
@@ -228,7 +229,7 @@ impl FirewallPolicyHandler {
             .and_then(|value| value.split(|character: char| !character.is_ascii_hexdigit()).next())
             .unwrap_or_default()
             .to_owned();
-        let attributes = json!({
+        let attribute_value = json!({
             "table": desired.spec.table,
             "chain": desired.spec.chain,
             "raw_script": stdout,
@@ -236,11 +237,16 @@ impl FirewallPolicyHandler {
             "managed_spec": managed_spec,
             "expected_spec": spec_marker
         });
+        let attributes = attribute_value
+            .as_object()
+            .expect("firewall observation attributes are an object")
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>();
         Ok(Some(ObservedResource {
             id: desired.id.clone(),
             kind: ResourceKind::FirewallPolicy,
-            revision: desired.revision,
-            fingerprint: fingerprint(&attributes),
+            fingerprint: fingerprint(&attribute_value),
             healthy: true,
             attributes,
         }))
@@ -398,7 +404,7 @@ mod tests {
     use super::*;
     use rusty_runtime::{
         handler::{ExecutionPrincipal, OperationContext},
-        model::{AddressFamily, FirewallRuleSpec, ResourceId},
+        model::{AddressFamily, FirewallRule, ResourceId},
         transaction::OperationAction,
     };
     use std::sync::{
@@ -440,7 +446,7 @@ mod tests {
                 table: "eyval_api".into(),
                 chain: "eyval_input".into(),
                 default_action: FirewallAction::Drop,
-                rules: vec![FirewallRuleSpec {
+                rules: vec![FirewallRule {
                     source: Some("192.0.2.0/24".parse().unwrap()),
                     destination: None,
                     protocol: Some(TransportProtocol::Tcp),
