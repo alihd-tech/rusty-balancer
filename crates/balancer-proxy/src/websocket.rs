@@ -223,7 +223,10 @@ mod tests {
                     if request.ends_with(b"\r\n\r\n") {
                         break;
                     }
-                    assert!(request.len() < 16 * 1024, "upstream request headers exceeded bound");
+                    assert!(
+                        request.len() < 16 * 1024,
+                        "upstream request headers exceeded bound"
+                    );
                 }
                 let body = "authentication required";
                 let response = format!(
