@@ -1,7 +1,4 @@
-use axum::{
-    body::Body,
-    response::Response,
-};
+use axum::{body::Body, response::Response};
 use balancer_config::CacheConfig;
 use bytes::{Bytes, BytesMut};
 use http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
@@ -369,7 +366,6 @@ mod tests {
         ));
     }
 
-
     #[tokio::test]
     async fn cache_idle_timeout_resets_after_each_body_frame() {
         let cache = Cache::new(CacheConfig {
@@ -404,9 +400,7 @@ mod tests {
             )
             .await;
         assert_eq!(stored.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(stored.into_body(), 100)
-            .await
-            .unwrap();
+        let body = axum::body::to_bytes(stored.into_body(), 100).await.unwrap();
         assert_eq!(&body[..], b"xxx");
         assert!(cache.get("progressing-stream").is_some());
     }
@@ -426,10 +420,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                     Some((Ok::<Bytes, std::io::Error>(Bytes::new()), index + 1))
                 }
-                5 => Some((
-                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b"late")),
-                    6,
-                )),
+                5 => Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b"late")), 6)),
                 _ => None,
             }
         });
@@ -459,10 +450,7 @@ mod tests {
         });
         let stream = futures_util::stream::unfold(0, |index| async move {
             match index {
-                0 => Some((
-                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b"first")),
-                    1,
-                )),
+                0 => Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b"first")), 1)),
                 1 => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     Some((
@@ -490,5 +478,4 @@ mod tests {
         assert_eq!(stored.status(), StatusCode::GATEWAY_TIMEOUT);
         assert!(cache.get("stalled-stream").is_none());
     }
-
 }
