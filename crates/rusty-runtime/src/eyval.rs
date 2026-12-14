@@ -224,6 +224,7 @@ impl EyvalExecutionAuthorizer {
             || self.dispatch.operation_id != operation.operation_id
             || self.dispatch.attempt_id != self.attempt.attempt_id
             || self.attempt.outcome != "executing"
+            || self.attempt.attempt_number == 0
             || attempt_started_at.is_none()
             || self.attempt.finished_at.is_some()
             || self.attempt.executor != self.dispatch.executor
@@ -241,15 +242,15 @@ impl EyvalExecutionAuthorizer {
         if let (Some(claimed_at), Some(started_at)) =
             (self.attempt.claimed_at.as_deref(), attempt_started_at)
         {
-            if timestamp(claimed_at)? > started_at {
-                return Err(denied("Eyval attempt started before it was claimed"));
+            if timestamp(claimed_at)? > started_at || dispatch_created_at > started_at {
+                return Err(denied("Eyval attempt start precedes its claim or dispatch"));
             }
         }
         if let (Some(deadline_at), Some(started_at)) =
             (self.attempt.deadline_at.as_deref(), attempt_started_at)
         {
-            if timestamp(deadline_at)? <= started_at {
-                return Err(denied("Eyval attempt deadline does not follow its start"));
+            if timestamp(deadline_at)? <= started_at || timestamp(deadline_at)? <= now {
+                return Err(denied("Eyval attempt deadline is expired or does not follow its start"));
             }
         }
         if evaluated_at > now || submitted_at > now + time::Duration::seconds(30) {
@@ -369,8 +370,9 @@ impl EyvalExecutionAuthorizer {
                 .valid_until
                 .as_deref()
                 .ok_or_else(|| denied("mutating Eyval decisions require an explicit expiry"))?;
-            if timestamp(valid_until)? <= OffsetDateTime::now_utc() {
-                return Err(denied("Eyval authorization decision has expired"));
+            let now = OffsetDateTime::now_utc();
+            if timestamp(valid_until)? <= now || timestamp(&self.dispatch.expires_at)? <= now {
+                return Err(denied("Eyval dispatch or authorization decision has expired"));
             }
         }
         Ok(())
