@@ -280,12 +280,14 @@ impl WorkloadHandler {
                 "container name is managed by a different Eyval resource",
             ));
         }
+        let spec_fingerprint =
+            fingerprint(&serde_json::to_value(&snapshot.spec).unwrap_or(Value::Null));
         let attribute_value = json!({
             "name": desired.spec.name,
             "container_id": snapshot.container_id,
             "resource_id": snapshot.resource_id,
             "spec": snapshot.spec,
-            "spec_fingerprint": fingerprint(&serde_json::to_value(&snapshot.spec).unwrap_or(Value::Null)),
+            "spec_fingerprint",
             "running": snapshot.running,
             "runtime": format!("{:?}", desired.spec.runtime).to_ascii_lowercase()
         });
