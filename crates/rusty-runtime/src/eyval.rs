@@ -10,13 +10,12 @@ use crate::{
     handler::{
         AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionAuthorizer,
     },
-    model::ResourceId,
     transaction::OperationAction,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalIdentityReference {
     pub kind: String,
@@ -25,7 +24,7 @@ pub struct EyvalIdentityReference {
     pub issuer: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalAdministrativeScope {
     pub kind: String,
@@ -34,7 +33,7 @@ pub struct EyvalAdministrativeScope {
     pub issuer: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalResourceReference {
     pub domain: String,
@@ -45,7 +44,7 @@ pub struct EyvalResourceReference {
     pub owning_node: Option<EyvalIdentityReference>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalCapabilityReference {
     pub domain: String,
@@ -53,7 +52,7 @@ pub struct EyvalCapabilityReference {
     pub contract_version: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalDelegationAction {
     pub domain: String,
@@ -62,7 +61,7 @@ pub struct EyvalDelegationAction {
     pub action_id: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalDelegationGrant {
     pub grant_id: String,
@@ -76,7 +75,7 @@ pub struct EyvalDelegationGrant {
     pub policy_epoch: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalAuthorizationDecision {
     pub decision_id: String,
@@ -89,7 +88,7 @@ pub struct EyvalAuthorizationDecision {
     pub policy_epoch: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalAuthorityContext {
     pub initiator: Option<EyvalIdentityReference>,
@@ -100,7 +99,7 @@ pub struct EyvalAuthorityContext {
     pub decision: EyvalAuthorizationDecision,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalOperationEnvelope {
     pub operation_id: String,
@@ -113,7 +112,7 @@ pub struct EyvalOperationEnvelope {
     pub desired_generation: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalOperationAttempt {
     pub attempt_id: String,
@@ -127,7 +126,7 @@ pub struct EyvalOperationAttempt {
     pub finished_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalDispatchEnvelope {
     pub dispatch_id: String,
@@ -147,7 +146,7 @@ pub struct EyvalCallerContext {
     pub session_id: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalLocalIdentity {
     pub installation_id: String,
@@ -429,7 +428,7 @@ mod tests {
     use crate::{
         handler::ExecutionPrincipal,
         host::{TargetIdentity, TargetScope},
-        model::ResourceKind,
+        model::{ResourceId, ResourceKind},
     };
     use serde_json::json;
 
@@ -532,7 +531,7 @@ mod tests {
             "attemptId": "attempt-1",
             "operationId": operation.operation_id,
             "attemptNumber": 1,
-            "executor": executor,
+            "executor": executor.clone(),
             "outcome": "executing",
             "claimedAt": "2026-12-14T00:00:00Z",
             "startedAt": "2026-12-14T00:00:00Z",
@@ -568,6 +567,7 @@ mod tests {
             TargetScope::SystemdUnit {
                 unit: "nginx.service".into(),
                 invocation_id: None,
+                definition_fingerprint: None,
             },
         );
         AuthorizationRequest {
