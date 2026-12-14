@@ -27,7 +27,9 @@ The project is organized as a 13-crate Rust workspace. Its networking data plane
 | HTTP/3 | Optional QUIC ingress using the shared HTTPS application router (experimental; manual certificates) |
 | Management | Optional loopback-only bearer-token API for status, health, metrics, configuration generations, rollback, and cache operations |
 | Operations | Graceful shutdown, structured logs, Prometheus-format metrics, Docker Compose and systemd examples |
-| Host runtime | Versioned recovery, Linux host inspection, target revalidation, typed systemd service and non-root process providers behind an authorization boundary |
+| Host runtime | Versioned recovery, Linux host inspection, target revalidation, and typed systemd, network, nftables, cgroup-v2, scoped-filesystem and container workload providers behind an authorization boundary |
+
+Linux provider scopes, required host capabilities, configuration and rollback guarantees are documented in [docs/host-providers.md](docs/host-providers.md).
 
 ## Architecture
 
