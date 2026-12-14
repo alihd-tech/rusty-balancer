@@ -191,7 +191,9 @@ impl ResourceSpecType for NetworkSpec {
             );
         }
         if self.addresses.is_empty() && self.routes.is_empty() && self.mtu.is_none() {
-            return Err("network specification must declare at least one address, route or MTU".into());
+            return Err(
+                "network specification must declare at least one address, route or MTU".into(),
+            );
         }
         if let Some(mtu) = self.mtu {
             if !(576..=65_535).contains(&mtu) {
@@ -220,7 +222,9 @@ impl ResourceSpecType for NetworkSpec {
                 .gateway
                 .is_some_and(|gateway| gateway.is_ipv4() != route.destination.addr().is_ipv4())
             {
-                return Err("network route gateway address family must match its destination".into());
+                return Err(
+                    "network route gateway address family must match its destination".into(),
+                );
             }
             if route.metric == Some(0) || route.table == Some(0) {
                 return Err("network route metric and table must be greater than zero".into());
@@ -286,7 +290,8 @@ impl ResourceSpecType for FirewallPolicySpec {
             || !self.chain.starts_with("eyval_")
         {
             return Err(
-                "firewall table and chain must be 1..=32 ASCII identifiers in the eyval_ namespace".into(),
+                "firewall table and chain must be 1..=32 ASCII identifiers in the eyval_ namespace"
+                    .into(),
             );
         }
         for (index, rule) in self.rules.iter().enumerate() {
@@ -594,9 +599,10 @@ impl ResourceSpecType for FilesystemSpec {
         validate_relative_path(&self.path, 512)?;
         match self.state {
             FilesystemState::Present => {
-                let content = self.content.as_ref().ok_or_else(|| {
-                    "present filesystem resources require content".to_owned()
-                })?;
+                let content = self
+                    .content
+                    .as_ref()
+                    .ok_or_else(|| "present filesystem resources require content".to_owned())?;
                 if content.len() > 1024 * 1024 || content.contains('\0') {
                     return Err("filesystem content must be NUL-free and at most 1 MiB".into());
                 }
@@ -651,13 +657,14 @@ impl ResourceSpecType for CgroupSpec {
             return Err("cgroup memory and pids limits must be greater than zero".into());
         }
         match (self.cpu_max_quota, self.cpu_max_period) {
-            (Some(quota), Some(period))
-                if quota > 0 && (1_000..=1_000_000).contains(&period) =>
-            {
+            (Some(quota), Some(period)) if quota > 0 && (1_000..=1_000_000).contains(&period) => {
                 let _ = quota;
             }
             (None, None) => {}
-            _ => return Err("cgroup cpu_max_quota and cpu_max_period must be set together with valid values".into()),
+            _ => return Err(
+                "cgroup cpu_max_quota and cpu_max_period must be set together with valid values"
+                    .into(),
+            ),
         }
         Ok(())
     }
@@ -718,12 +725,14 @@ impl ResourceSpecType for WorkloadSpec {
     fn validate(&self) -> Result<(), String> {
         if self.name.is_empty()
             || self.name.len() > 63
-            || !self.name
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-".contains(&byte))
+            || !self.name.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-".contains(&byte)
+            })
             || !self.name.as_bytes()[0].is_ascii_alphanumeric()
         {
-            return Err("workload name must be a safe 1..=63 character container identifier".into());
+            return Err(
+                "workload name must be a safe 1..=63 character container identifier".into(),
+            );
         }
         if self.image.is_empty()
             || self.image.len() > 255
@@ -732,7 +741,10 @@ impl ResourceSpecType for WorkloadSpec {
             || self.image.contains("..")
             || self.image.contains('/')
                 && self.image.split('/').any(|part| part.is_empty() || part == "..")
-            || self.image.bytes().any(|byte| byte.is_ascii_whitespace() || byte == b'\0')
+            || self
+                .image
+                .bytes()
+                .any(|byte| byte.is_ascii_whitespace() || byte == b'\0')
             || !self.image.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte)
             })
@@ -740,7 +752,10 @@ impl ResourceSpecType for WorkloadSpec {
             return Err("workload image must be a safe registry/repository reference without credentials or digest".into());
         }
         if self.image_digest.len() != 64
-            || !self.image_digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !self
+                .image_digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
         {
             return Err("workload image_digest must be a 64-character SHA-256 digest".into());
         }
@@ -755,13 +770,23 @@ impl ResourceSpecType for WorkloadSpec {
         bindings.sort();
         bindings.dedup();
         if bindings.len() != self.ports.len()
-            || self.ports.iter().any(|port| port.host_port == 0 || port.container_port == 0)
+            || self
+                .ports
+                .iter()
+                .any(|port| port.host_port == 0 || port.container_port == 0)
         {
-            return Err("workload host-port bindings must be unique and use nonzero host/container ports".into());
+            return Err(
+                "workload host-port bindings must be unique and use nonzero host/container ports"
+                    .into(),
+            );
         }
         if self.memory_max_bytes == Some(0)
-            || self.cpu_quota_percent.is_some_and(|value| !(1..=10_000).contains(&value))
-            || self.pids_max.is_some_and(|value| !(1..=1_000_000).contains(&value))
+            || self
+                .cpu_quota_percent
+                .is_some_and(|value| !(1..=10_000).contains(&value))
+            || self
+                .pids_max
+                .is_some_and(|value| !(1..=1_000_000).contains(&value))
         {
             return Err("workload resource limits are outside supported ranges".into());
         }
@@ -774,10 +799,15 @@ fn validate_relative_path(value: &str, max_len: usize) -> Result<(), String> {
     if value.is_empty()
         || value.len() > max_len
         || path.is_absolute()
-        || path.components().any(|component| !matches!(component, Component::Normal(_)))
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
         || value.contains('\0')
     {
-        return Err("path must be a normalized relative path without dot, parent or root components".into());
+        return Err(
+            "path must be a normalized relative path without dot, parent or root components"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -1076,7 +1106,6 @@ mod tests {
         assert!(invalid.validate().is_err());
     }
 
-
     #[test]
     fn network_routes_validate_gateway_family_and_duplicate_entries() {
         let valid = serde_json::json!({
@@ -1107,10 +1136,18 @@ mod tests {
         });
         assert!(ResourceSpec::decode(ResourceKind::Filesystem, &valid).is_ok());
 
-        for path in ["/etc/passwd", "../outside", "services/../outside", "services//nginx.conf"] {
+        for path in [
+            "/etc/passwd",
+            "../outside",
+            "services/../outside",
+            "services//nginx.conf",
+        ] {
             let mut invalid = valid.clone();
             invalid["path"] = serde_json::json!(path);
-            assert!(ResourceSpec::decode(ResourceKind::Filesystem, &invalid).is_err(), "{path}");
+            assert!(
+                ResourceSpec::decode(ResourceKind::Filesystem, &invalid).is_err(),
+                "{path}"
+            );
         }
     }
 
