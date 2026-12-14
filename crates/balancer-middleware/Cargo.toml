@@ -14,3 +14,6 @@ httpdate.workspace = true
 ipnet.workspace = true
 tokio.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
