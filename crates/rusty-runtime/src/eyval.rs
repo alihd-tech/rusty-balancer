@@ -113,6 +113,33 @@ pub struct EyvalOperationEnvelope {
     pub desired_generation: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EyvalOperationAttempt {
+    pub attempt_id: String,
+    pub operation_id: String,
+    pub attempt_number: u32,
+    pub executor: EyvalIdentityReference,
+    pub outcome: String,
+    pub claimed_at: Option<String>,
+    pub started_at: Option<String>,
+    pub deadline_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EyvalDispatchEnvelope {
+    pub dispatch_id: String,
+    pub operation_id: String,
+    pub attempt_id: String,
+    pub executor: EyvalIdentityReference,
+    pub target: EyvalResourceReference,
+    pub created_at: String,
+    pub expires_at: String,
+    pub idempotency_key: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EyvalCallerContext {
     pub actor_id: String,
@@ -132,8 +159,9 @@ pub struct EyvalLocalIdentity {
 /// Mutation is an explicit runtime setting and is false by default.
 pub struct EyvalExecutionAuthorizer {
     operation: EyvalOperationEnvelope,
+    attempt: EyvalOperationAttempt,
+    dispatch: EyvalDispatchEnvelope,
     caller: EyvalCallerContext,
-    attempt_id: String,
     local_identity: EyvalLocalIdentity,
     mutations_enabled: bool,
 }
@@ -141,17 +169,17 @@ pub struct EyvalExecutionAuthorizer {
 impl EyvalExecutionAuthorizer {
     pub fn new(
         operation: EyvalOperationEnvelope,
+        attempt: EyvalOperationAttempt,
+        dispatch: EyvalDispatchEnvelope,
         caller: EyvalCallerContext,
-        attempt_id: impl Into<String>,
         local_identity: EyvalLocalIdentity,
         mutations_enabled: bool,
     ) -> Result<Self, AuthorizationError> {
-        let attempt_id = attempt_id.into();
-        validate_identifier(&attempt_id, "attemptId")?;
         let value = Self {
             operation,
+            attempt,
+            dispatch,
             caller,
-            attempt_id,
             local_identity,
             mutations_enabled,
         };
@@ -166,8 +194,17 @@ impl EyvalExecutionAuthorizer {
         let now = OffsetDateTime::now_utc();
         let submitted_at = timestamp(&operation.submitted_at)?;
         let evaluated_at = timestamp(&authority.decision.evaluated_at)?;
+        let dispatch_created_at = timestamp(&self.dispatch.created_at)?;
+        let dispatch_expires_at = timestamp(&self.dispatch.expires_at)?;
+        let attempt_started_at = self.attempt.started_at.as_deref()
+            .map(timestamp).transpose()?;
 
         validate_identifier(&operation.operation_id, "operationId")?;
+        validate_identifier(&self.attempt.attempt_id, "attemptId")?;
+        validate_identifier(&self.attempt.operation_id, "attempt.operationId")?;
+        validate_identifier(&self.dispatch.dispatch_id, "dispatchId")?;
+        validate_identifier(&self.dispatch.operation_id, "dispatch.operationId")?;
+        validate_identifier(&self.dispatch.attempt_id, "dispatch.attemptId")?;
         validate_identifier(&operation.action_id, "actionId")?;
         validate_identifier(&authority.decision.decision_id, "decisionId")?;
         validate_identifier(&authority.decision.policy_id, "policyId")?;
@@ -182,6 +219,38 @@ impl EyvalExecutionAuthorizer {
 
         if operation.authority.decision.outcome != "allow" {
             return Err(denied("Eyval authorization decision is not allow"));
+        }
+        if self.attempt.operation_id != operation.operation_id
+            || self.dispatch.operation_id != operation.operation_id
+            || self.dispatch.attempt_id != self.attempt.attempt_id
+            || self.attempt.outcome != "executing"
+            || attempt_started_at.is_none()
+            || self.attempt.finished_at.is_some()
+            || self.attempt.executor != self.dispatch.executor
+            || self.dispatch.executor.kind != "provider"
+            || self.dispatch.executor.id != "eyval-host-runtime"
+            || self.dispatch.target != *target
+            || self.dispatch.idempotency_key.as_deref()
+                .is_some_and(|key| operation.idempotency_key.as_deref() != Some(key))
+        {
+            return Err(denied("Eyval operation, attempt and dispatch bindings are inconsistent"));
+        }
+        if dispatch_created_at > now || dispatch_expires_at <= now {
+            return Err(denied("Eyval dispatch is not currently valid"));
+        }
+        if let (Some(claimed_at), Some(started_at)) =
+            (self.attempt.claimed_at.as_deref(), attempt_started_at)
+        {
+            if timestamp(claimed_at)? > started_at {
+                return Err(denied("Eyval attempt started before it was claimed"));
+            }
+        }
+        if let (Some(deadline_at), Some(started_at)) =
+            (self.attempt.deadline_at.as_deref(), attempt_started_at)
+        {
+            if timestamp(deadline_at)? <= started_at {
+                return Err(denied("Eyval attempt deadline does not follow its start"));
+            }
         }
         if evaluated_at > now || submitted_at > now + time::Duration::seconds(30) {
             return Err(denied("Eyval authorization timestamps are in the future"));
@@ -274,7 +343,7 @@ impl EyvalExecutionAuthorizer {
         let operation = &self.operation;
         let target = only_target(&operation.targets)?;
         if request.operation_id.as_deref() != Some(operation.operation_id.as_str())
-            || request.attempt_id.as_deref() != Some(self.attempt_id.as_str())
+            || request.attempt_id.as_deref() != Some(self.attempt.attempt_id.as_str())
             || request.idempotency_key.as_deref() != operation.idempotency_key.as_deref()
         {
             return Err(denied("Rusty operation/attempt correlation does not match the Eyval dispatch"));
@@ -445,6 +514,37 @@ mod tests {
         })).unwrap()
     }
 
+    fn attempt_and_dispatch() -> (EyvalOperationAttempt, EyvalDispatchEnvelope) {
+        let operation = operation();
+        let executor = EyvalIdentityReference {
+            kind: "provider".into(),
+            namespace: "eyval.local".into(),
+            id: "eyval-host-runtime".into(),
+            issuer: "eyval.local".into(),
+        };
+        let attempt: EyvalOperationAttempt = serde_json::from_value(json!({
+            "attemptId": "attempt-1",
+            "operationId": operation.operation_id,
+            "attemptNumber": 1,
+            "executor": executor,
+            "outcome": "executing",
+            "claimedAt": "2026-12-14T00:00:00Z",
+            "startedAt": "2026-12-14T00:00:00Z",
+            "deadlineAt": "2026-12-14T23:00:00Z"
+        })).unwrap();
+        let dispatch: EyvalDispatchEnvelope = serde_json::from_value(json!({
+            "dispatchId": "dispatch-1",
+            "operationId": operation.operation_id,
+            "attemptId": "attempt-1",
+            "executor": executor,
+            "target": operation.targets[0],
+            "createdAt": "2026-12-14T00:00:00Z",
+            "expiresAt": "2026-12-14T23:00:00Z",
+            "idempotencyKey": "eyval-idempotency-1"
+        })).unwrap();
+        (attempt, dispatch)
+    }
+
     fn caller() -> EyvalCallerContext {
         EyvalCallerContext {
             actor_id: "user-1".into(),
@@ -482,10 +582,12 @@ mod tests {
 
     #[test]
     fn exact_operation_context_is_authorized_for_observation() {
+        let (attempt, dispatch) = attempt_and_dispatch();
         let authorizer = EyvalExecutionAuthorizer::new(
             operation(),
+            attempt,
+            dispatch,
             caller(),
-            "attempt-1",
             identity(),
             false,
         ).unwrap();
@@ -494,8 +596,11 @@ mod tests {
 
     #[test]
     fn mutation_is_denied_until_the_runtime_gate_is_explicitly_enabled() {
+        let (attempt, dispatch) = attempt_and_dispatch();
         let authorizer = EyvalExecutionAuthorizer::new(
             operation(),
+            attempt,
+            dispatch,
             caller(),
             identity(),
             false,
@@ -506,10 +611,12 @@ mod tests {
 
     #[test]
     fn mutation_requires_a_fresh_exact_delegated_or_direct_decision() {
+        let (attempt, dispatch) = attempt_and_dispatch();
         let authorizer = EyvalExecutionAuthorizer::new(
             operation(),
+            attempt,
+            dispatch,
             caller(),
-            "attempt-1",
             identity(),
             true,
         ).unwrap();
@@ -525,6 +632,7 @@ mod tests {
         let mut value = serde_json::to_value(operation()).unwrap();
         value["targets"][0]["owningNode"]["id"] = json!("44444444-4444-4444-8444-444444444444");
         let bad: EyvalOperationEnvelope = serde_json::from_value(value).unwrap();
-        assert!(EyvalExecutionAuthorizer::new(bad, caller(), identity(), true).is_err());
+        let (attempt, dispatch) = attempt_and_dispatch();
+        assert!(EyvalExecutionAuthorizer::new(bad, attempt, dispatch, caller(), identity(), true).is_err());
     }
 }
