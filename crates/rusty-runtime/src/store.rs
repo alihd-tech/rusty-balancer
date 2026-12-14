@@ -127,7 +127,9 @@ impl FileStateStore {
             let lock_path = PathBuf::from(format!("{}.lock", self.path.to_string_lossy()));
             let mut options = std::fs::OpenOptions::new();
             options.read(true).write(true).create(true);
-            options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
             let file = options.open(&lock_path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file()
