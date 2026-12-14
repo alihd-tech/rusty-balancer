@@ -604,6 +604,9 @@ impl ResourceSpecType for FilesystemSpec {
             FilesystemState::Absent if self.content.is_some() => {
                 return Err("absent filesystem resources must not include content".into());
             }
+            FilesystemState::Absent if self.mode.is_some() => {
+                return Err("absent filesystem resources must not declare a file mode".into());
+            }
             FilesystemState::Absent => {}
         }
         if self.mode.is_some_and(|mode| mode > 0o777) {
@@ -726,7 +729,6 @@ impl ResourceSpecType for WorkloadSpec {
             || self.image.len() > 255
             || self.image.contains('@')
             || self.image.contains("://")
-            || self.image.contains('@')
             || self.image.contains("..")
             || self.image.contains('/')
                 && self.image.split('/').any(|part| part.is_empty() || part == "..")
