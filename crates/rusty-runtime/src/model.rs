@@ -740,7 +740,10 @@ impl ResourceSpecType for WorkloadSpec {
             || self.image.contains("://")
             || self.image.contains("..")
             || self.image.contains('/')
-                && self.image.split('/').any(|part| part.is_empty() || part == "..")
+                && self
+                    .image
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "..")
             || self
                 .image
                 .bytes()
