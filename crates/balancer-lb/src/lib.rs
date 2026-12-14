@@ -413,7 +413,6 @@ mod tests {
         assert_eq!(p.endpoints()[0].active(), 0);
     }
 
-
     fn single_endpoint_pool() -> Pool {
         Pool::new(&PoolConfig {
             algorithm: Algorithm::RoundRobin,
