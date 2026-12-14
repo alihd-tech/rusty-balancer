@@ -1,10 +1,10 @@
-use std::{io, path::PathBuf};
+use std::{io, os::unix::fs::{MetadataExt, PermissionsExt}, path::PathBuf};
 
 use serde_json::{json, Value};
 use rusty_runtime::{
     fingerprint,
-    handler::{HandlerError, HandlerFuture, ObservedResource, OperationContext},
-    model::{CgroupSpec, CgroupState, ResourceKind, ResourceSpecType, TypedDesiredResource},
+    handler::{HandlerError, HandlerFuture, OperationContext},
+    model::{CgroupSpec, CgroupState, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource},
     ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
 };
 
