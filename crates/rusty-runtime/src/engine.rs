@@ -746,6 +746,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 Some(plan.target.clone()),
                 Some(operation_host_context.clone()),
+                self.operation_correlation.as_ref(),
             );
             if let Err(detail) = self
                 .revalidate_target(&plan.target, &operation_host_context)
@@ -1112,6 +1113,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             OperationAction::Observe,
             Some(target.clone()),
             Some(operation_host_context.clone()),
+            self.operation_correlation.as_ref(),
         );
         if let Err(detail) = self
             .revalidate_target(&target, &operation_host_context)
