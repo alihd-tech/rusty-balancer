@@ -356,3 +356,98 @@ impl TypedResourceHandler for CgroupV2Handler {
         })
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_runtime::{
+        handler::{ExecutionPrincipal, OperationContext},
+        model::ResourceId,
+        transaction::OperationAction,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    fn root() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "eyval-cgroup-provider-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(path.join("cgroup.controllers"), "cpu memory pids\n").unwrap();
+        let worker = path.join("worker");
+        std::fs::create_dir(&worker).unwrap();
+        for (name, value) in [
+            ("memory.max", "max\n"),
+            ("cpu.max", "max 100000\n"),
+            ("pids.max", "max\n"),
+            ("cgroup.procs", ""),
+        ] {
+            std::fs::write(worker.join(name), value).unwrap();
+        }
+        path
+    }
+
+    fn desired() -> TypedDesiredResource<CgroupSpec> {
+        TypedDesiredResource {
+            id: ResourceId::new("api-cgroup").unwrap(),
+            kind: ResourceKind::Cgroup,
+            revision: 1,
+            spec: CgroupSpec {
+                path: "worker".into(),
+                state: CgroupState::Present,
+                memory_max_bytes: Some(536870912),
+                cpu_max_quota: Some(50000),
+                cpu_max_period: Some(100000),
+                pids_max: Some(64),
+            },
+        }
+    }
+
+    fn context(desired: &TypedDesiredResource<CgroupSpec>, target: TargetIdentity) -> OperationContext {
+        OperationContext {
+            operation_id: "cgroup-op".into(),
+            idempotency_key: "cgroup-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: Some(target),
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_restores_all_cgroup_v2_limits_after_apply() {
+        let root_path = root();
+        let handler = CgroupV2Handler::new(&root_path);
+        let desired = desired();
+        let empty_context = OperationContext {
+            operation_id: "cgroup-op".into(),
+            idempotency_key: "cgroup-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: None,
+        };
+        let before = handler.observe(&desired, &empty_context).await.unwrap();
+        assert!(before.is_some());
+        let plan = handler.plan(&desired, before.as_ref()).unwrap();
+        let context = context(&desired, plan.target.clone());
+
+        handler.apply(&desired, &plan, before.as_ref(), &context).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root_path.join("worker/memory.max")).unwrap().trim(), "536870912");
+        assert_eq!(std::fs::read_to_string(root_path.join("worker/cpu.max")).unwrap().trim(), "50000 100000");
+        assert_eq!(std::fs::read_to_string(root_path.join("worker/pids.max")).unwrap().trim(), "64");
+
+        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root_path.join("worker/memory.max")).unwrap().trim(), "max");
+        assert_eq!(std::fs::read_to_string(root_path.join("worker/cpu.max")).unwrap().trim(), "max 100000");
+        assert_eq!(std::fs::read_to_string(root_path.join("worker/pids.max")).unwrap().trim(), "max");
+        std::fs::remove_dir_all(root_path).unwrap();
+    }
+}
