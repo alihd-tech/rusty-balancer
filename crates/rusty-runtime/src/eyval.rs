@@ -7,9 +7,7 @@
 //! accepted by this first integration slice.
 
 use crate::{
-    handler::{
-        AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionAuthorizer,
-    },
+    handler::{AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionAuthorizer},
     transaction::OperationAction,
 };
 use serde::{Deserialize, Serialize};
@@ -195,8 +193,12 @@ impl EyvalExecutionAuthorizer {
         let evaluated_at = timestamp(&authority.decision.evaluated_at)?;
         let dispatch_created_at = timestamp(&self.dispatch.created_at)?;
         let dispatch_expires_at = timestamp(&self.dispatch.expires_at)?;
-        let attempt_started_at = self.attempt.started_at.as_deref()
-            .map(timestamp).transpose()?;
+        let attempt_started_at = self
+            .attempt
+            .started_at
+            .as_deref()
+            .map(timestamp)
+            .transpose()?;
 
         validate_identifier(&operation.operation_id, "operationId")?;
         validate_identifier(&self.attempt.attempt_id, "attemptId")?;
@@ -210,7 +212,10 @@ impl EyvalExecutionAuthorizer {
         validate_identifier(&authority.decision.policy_version, "policyVersion")?;
         validate_identifier(&operation.capability.domain, "capability.domain")?;
         validate_identifier(&operation.capability.id, "capability.id")?;
-        validate_identifier(&operation.capability.contract_version, "capability.contractVersion")?;
+        validate_identifier(
+            &operation.capability.contract_version,
+            "capability.contractVersion",
+        )?;
         validate_identifier(&target.domain, "target.domain")?;
         validate_identifier(&target.kind, "target.kind")?;
         validate_identifier(&target.id, "target.id")?;
@@ -230,10 +235,15 @@ impl EyvalExecutionAuthorizer {
             || self.dispatch.executor.kind != "provider"
             || self.dispatch.executor.id != "eyval-host-runtime"
             || self.dispatch.target != *target
-            || self.dispatch.idempotency_key.as_deref()
+            || self
+                .dispatch
+                .idempotency_key
+                .as_deref()
                 .is_some_and(|key| operation.idempotency_key.as_deref() != Some(key))
         {
-            return Err(denied("Eyval operation, attempt and dispatch bindings are inconsistent"));
+            return Err(denied(
+                "Eyval operation, attempt and dispatch bindings are inconsistent",
+            ));
         }
         if dispatch_created_at > now || dispatch_expires_at <= now {
             return Err(denied("Eyval dispatch is not currently valid"));
@@ -249,7 +259,9 @@ impl EyvalExecutionAuthorizer {
             (self.attempt.deadline_at.as_deref(), attempt_started_at)
         {
             if timestamp(deadline_at)? <= started_at || timestamp(deadline_at)? <= now {
-                return Err(denied("Eyval attempt deadline is expired or does not follow its start"));
+                return Err(denied(
+                    "Eyval attempt deadline is expired or does not follow its start",
+                ));
             }
         }
         if evaluated_at > now || submitted_at > now + time::Duration::seconds(30) {
@@ -260,13 +272,19 @@ impl EyvalExecutionAuthorizer {
             || authority.decision.action.contract_version != operation.capability.contract_version
             || authority.decision.action.action_id != operation.action_id
         {
-            return Err(denied("Eyval decision does not authorize the exact capability action"));
+            return Err(denied(
+                "Eyval decision does not authorize the exact capability action",
+            ));
         }
         if authority.administrative_scope != target.administrative_scope {
-            return Err(denied("Eyval target is outside the operation administrative scope"));
+            return Err(denied(
+                "Eyval target is outside the operation administrative scope",
+            ));
         }
         if self.caller.principal_id != authority.authenticated_principal.id {
-            return Err(denied("IPC caller principal does not match the authenticated Eyval principal"));
+            return Err(denied(
+                "IPC caller principal does not match the authenticated Eyval principal",
+            ));
         }
         if self.caller.actor_id
             != authority
@@ -275,7 +293,9 @@ impl EyvalExecutionAuthorizer {
                 .unwrap_or(&authority.authenticated_principal)
                 .id
         {
-            return Err(denied("IPC actor does not match the Eyval operation initiator"));
+            return Err(denied(
+                "IPC actor does not match the Eyval operation initiator",
+            ));
         }
         if authority.initiator.is_none()
             && !matches!(
@@ -283,15 +303,13 @@ impl EyvalExecutionAuthorizer {
                 "service" | "installation" | "system"
             )
         {
-            return Err(denied("unattributed operations require a non-human effective principal"));
+            return Err(denied(
+                "unattributed operations require a non-human effective principal",
+            ));
         }
-        if target
-            .owning_installation
-            .as_ref()
-            .is_none_or(|value| {
-                value.kind != "installation" || value.id != self.local_identity.installation_id
-            })
-        {
+        if target.owning_installation.as_ref().is_none_or(|value| {
+            value.kind != "installation" || value.id != self.local_identity.installation_id
+        }) {
             return Err(denied("Eyval target does not belong to this installation"));
         }
         if target
@@ -312,7 +330,9 @@ impl EyvalExecutionAuthorizer {
                 || delegation.delegate != authority.effective_principal
                 || delegation.administrative_scope != authority.administrative_scope
             {
-                return Err(denied("Eyval delegation principal or scope binding is invalid"));
+                return Err(denied(
+                    "Eyval delegation principal or scope binding is invalid",
+                ));
             }
             if !delegation.targets.iter().any(|granted| granted == target) {
                 return Err(denied("Eyval delegation does not include the exact target"));
@@ -323,14 +343,18 @@ impl EyvalExecutionAuthorizer {
                     && granted.contract_version == operation.capability.contract_version
                     && granted.action_id == operation.action_id
             }) {
-                return Err(denied("Eyval delegation does not include the exact capability action"));
+                return Err(denied(
+                    "Eyval delegation does not include the exact capability action",
+                ));
             }
             if delegation
                 .policy_epoch
                 .as_ref()
                 .is_some_and(|epoch| authority.decision.policy_epoch.as_ref() != Some(epoch))
             {
-                return Err(denied("Eyval delegation policy epoch does not match the decision"));
+                return Err(denied(
+                    "Eyval delegation policy epoch does not match the decision",
+                ));
             }
         } else if authority.authenticated_principal != authority.effective_principal
             || authority
@@ -338,7 +362,9 @@ impl EyvalExecutionAuthorizer {
                 .as_ref()
                 .is_some_and(|initiator| initiator != &authority.authenticated_principal)
         {
-            return Err(denied("a different effective or initiating principal requires an explicit delegation"));
+            return Err(denied(
+                "a different effective or initiating principal requires an explicit delegation",
+            ));
         }
 
         Ok(())
@@ -351,21 +377,31 @@ impl EyvalExecutionAuthorizer {
             || request.attempt_id.as_deref() != Some(self.attempt.attempt_id.as_str())
             || request.idempotency_key.as_deref() != operation.idempotency_key.as_deref()
         {
-            return Err(denied("Rusty operation/attempt correlation does not match the Eyval dispatch"));
+            return Err(denied(
+                "Rusty operation/attempt correlation does not match the Eyval dispatch",
+            ));
         }
         if request.principal.id != self.operation.authority.effective_principal.id {
-            return Err(denied("Rusty effective principal does not match Eyval authority"));
+            return Err(denied(
+                "Rusty effective principal does not match Eyval authority",
+            ));
         }
         let expected_resource = format!("{}:{}:{}", target.domain, target.kind, target.id);
         if request.resource_id.0 != expected_resource || request.kind.as_str() != target.kind {
-            return Err(denied("Rusty desired resource does not match the exact Eyval target"));
+            return Err(denied(
+                "Rusty desired resource does not match the exact Eyval target",
+            ));
         }
         if request.action != OperationAction::Observe {
             if !self.mutations_enabled {
-                return Err(denied("host mutation is disabled until the Eyval runtime acceptance gate is enabled"));
+                return Err(denied(
+                    "host mutation is disabled until the Eyval runtime acceptance gate is enabled",
+                ));
             }
             if request.target.is_none() {
-                return Err(denied("host mutation requires a target-scoped execution identity"));
+                return Err(denied(
+                    "host mutation requires a target-scoped execution identity",
+                ));
             }
             let valid_until = self
                 .operation
@@ -376,7 +412,9 @@ impl EyvalExecutionAuthorizer {
                 .ok_or_else(|| denied("mutating Eyval decisions require an explicit expiry"))?;
             let now = OffsetDateTime::now_utc();
             if timestamp(valid_until)? <= now || timestamp(&self.dispatch.expires_at)? <= now {
-                return Err(denied("Eyval dispatch or authorization decision has expired"));
+                return Err(denied(
+                    "Eyval dispatch or authorization decision has expired",
+                ));
             }
         }
         Ok(())
@@ -398,16 +436,15 @@ impl ExecutionAuthorizer for EyvalExecutionAuthorizer {
 
 fn only_target(targets: &[EyvalResourceReference]) -> Result<&EyvalResourceReference, AuthorizationError> {
     if targets.len() != 1 {
-        return Err(denied("the initial Rusty host adapter accepts exactly one Eyval target per operation"));
+        return Err(denied(
+            "the initial Rusty host adapter accepts exactly one Eyval target per operation",
+        ));
     }
     Ok(&targets[0])
 }
 
 fn validate_identifier(value: &str, field: &str) -> Result<(), AuthorizationError> {
-    if value.trim().is_empty()
-        || value.len() > 255
-        || value.chars().any(char::is_control)
-    {
+    if value.trim().is_empty() || value.len() > 255 || value.chars().any(char::is_control) {
         return Err(denied(&format!("invalid Eyval identifier: {field}")));
     }
     Ok(())
@@ -516,7 +553,8 @@ mod tests {
             },
             "submittedAt": "2026-12-14T00:00:00Z",
             "idempotencyKey": "eyval-idempotency-1"
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn attempt_and_dispatch() -> (EyvalOperationAttempt, EyvalDispatchEnvelope) {
@@ -536,7 +574,8 @@ mod tests {
             "claimedAt": "2026-12-14T00:00:00Z",
             "startedAt": "2026-12-14T00:00:00Z",
             "deadlineAt": "2026-12-14T23:00:00Z"
-        })).unwrap();
+        }))
+        .unwrap();
         let dispatch: EyvalDispatchEnvelope = serde_json::from_value(json!({
             "dispatchId": "dispatch-1",
             "operationId": operation.operation_id,
@@ -582,7 +621,11 @@ mod tests {
             required_host_capabilities: vec![],
             supported_platforms: vec!["linux".into()],
             host_context: None,
-            target: if action == OperationAction::Observe { None } else { Some(target) },
+            target: if action == OperationAction::Observe {
+                None
+            } else {
+                Some(target)
+            },
         }
     }
 
@@ -596,8 +639,11 @@ mod tests {
             caller(),
             identity(),
             false,
-        ).unwrap();
-        assert!(authorizer.authorize(&request(OperationAction::Observe)).is_ok());
+        )
+        .unwrap();
+        assert!(authorizer
+            .authorize(&request(OperationAction::Observe))
+            .is_ok());
     }
 
     #[test]
@@ -610,8 +656,11 @@ mod tests {
             caller(),
             identity(),
             false,
-        ).unwrap();
-        let error = authorizer.authorize(&request(OperationAction::Apply)).unwrap_err();
+        )
+        .unwrap();
+        let error = authorizer
+            .authorize(&request(OperationAction::Apply))
+            .unwrap_err();
         assert!(error.message.contains("disabled"));
     }
 
@@ -625,8 +674,11 @@ mod tests {
             caller(),
             identity(),
             true,
-        ).unwrap();
-        assert!(authorizer.authorize(&request(OperationAction::Apply)).is_ok());
+        )
+        .unwrap();
+        assert!(authorizer
+            .authorize(&request(OperationAction::Apply))
+            .is_ok());
 
         let mut stale = request(OperationAction::Apply);
         stale.operation_id = Some("different-operation".into());
@@ -639,6 +691,9 @@ mod tests {
         value["targets"][0]["owningNode"]["id"] = json!("44444444-4444-4444-8444-444444444444");
         let bad: EyvalOperationEnvelope = serde_json::from_value(value).unwrap();
         let (attempt, dispatch) = attempt_and_dispatch();
-        assert!(EyvalExecutionAuthorizer::new(bad, attempt, dispatch, caller(), identity(), true).is_err());
+        assert!(
+            EyvalExecutionAuthorizer::new(bad, attempt, dispatch, caller(), identity(), true)
+                .is_err()
+        );
     }
 }
