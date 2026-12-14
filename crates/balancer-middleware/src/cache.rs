@@ -234,12 +234,8 @@ impl Cache {
         };
         let at = Instant::now();
         let (parts, body) = response.into_parts();
-        let bytes = match collect_body_with_idle_timeout(
-            body,
-            deadline,
-            self.config.max_body_bytes,
-        )
-        .await
+        let bytes = match collect_body_with_idle_timeout(body, deadline, self.config.max_body_bytes)
+            .await
         {
             Ok(bytes) => bytes,
             Err(BodyCollectionError::IdleTimeout) => {
