@@ -479,7 +479,6 @@ mod tests {
         assert!(pool.acquire(b"").is_none());
     }
 
-
     #[test]
     fn active_probe_must_wait_for_passive_cooldown_before_reverification() {
         let pool = single_endpoint_pool();
