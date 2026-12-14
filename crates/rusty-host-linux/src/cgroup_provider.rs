@@ -1,0 +1,355 @@
+use std::{io, path::PathBuf};
+
+use serde_json::{json, Value};
+use rusty_runtime::{
+    fingerprint,
+    handler::{HandlerError, HandlerFuture, ObservedResource, OperationContext},
+    model::{CgroupSpec, CgroupState, ResourceKind, ResourceSpecType, TypedDesiredResource},
+    ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
+};
+
+use crate::scoped_fs::ScopedRoot;
+
+const CGROUP_CAPABILITY: &str = "host.linux.cgroups.v2.delegated";
+
+#[derive(Clone, Debug)]
+pub struct CgroupV2Handler {
+    root: PathBuf,
+}
+
+impl Default for CgroupV2Handler {
+    fn default() -> Self {
+        Self::new(std::env::var_os("EYVAL_RUSTY_CGROUP_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup/eyval.slice")))
+    }
+}
+
+impl CgroupV2Handler {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn open_root(&self) -> Result<ScopedRoot, HandlerError> {
+        let root = ScopedRoot::open(&self.root)
+            .map_err(|error| HandlerError::new(format!("open delegated cgroup root: {error}")))?;
+        let metadata = root
+            .root_metadata()
+            .map_err(|error| HandlerError::new(format!("inspect delegated cgroup root: {error}")))?;
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(HandlerError::new(
+                "delegated cgroup root must be owned by the unprivileged runtime user",
+            ));
+        }
+        root.read_file("cgroup.controllers", 4096)
+            .map_err(|error| HandlerError::new(format!("verify cgroup-v2 delegation: {error}")))?;
+        Ok(root)
+    }
+
+    fn target(
+        &self,
+        desired: &TypedDesiredResource<CgroupSpec>,
+        root: &ScopedRoot,
+    ) -> Result<TargetIdentity, HandlerError> {
+        let metadata = root
+            .root_metadata()
+            .map_err(|error| HandlerError::new(format!("inspect delegated cgroup root: {error}")))?;
+        let path = root.path().to_string_lossy().into_owned();
+        Ok(TargetIdentity::new(
+            ResourceKind::Cgroup,
+            desired.id.clone(),
+            format!("cgroup:{path}"),
+            TargetScope::Cgroup {
+                path,
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+        ))
+    }
+
+    fn ensure_target(
+        &self,
+        desired: &TypedDesiredResource<CgroupSpec>,
+        context: &OperationContext,
+        root: &ScopedRoot,
+    ) -> Result<(), HandlerError> {
+        let expected = self.target(desired, root)?;
+        let actual = context
+            .target
+            .as_ref()
+            .ok_or_else(|| HandlerError::new("cgroup operation requires a delegated-root target identity"))?;
+        if actual != &expected {
+            return Err(HandlerError::new(
+                "delegated cgroup root identity changed after planning",
+            ));
+        }
+        Ok(())
+    }
+
+    fn control(root: &ScopedRoot, path: &str, name: &str) -> Option<String> {
+        let full = format!("{path}/{name}");
+        root.read_file(&full, 256)
+            .ok()
+            .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
+            .map(|value| value.trim().to_owned())
+    }
+
+    fn observed(
+        desired: &TypedDesiredResource<CgroupSpec>,
+        root: &ScopedRoot,
+    ) -> Result<Option<ObservedResource>, HandlerError> {
+        let metadata = match root.metadata(&desired.spec.path) {
+            Ok(value) if value.is_dir() => value,
+            Ok(_) => return Err(HandlerError::new("cgroup target exists but is not a directory")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(HandlerError::new(format!("inspect cgroup target: {error}"))),
+        };
+        let attributes = json!({
+            "path": desired.spec.path,
+            "memory_max": Self::control(root, &desired.spec.path, "memory.max"),
+            "cpu_max": Self::control(root, &desired.spec.path, "cpu.max"),
+            "pids_max": Self::control(root, &desired.spec.path, "pids.max"),
+            "device": metadata.dev(),
+            "inode": metadata.ino()
+        });
+        Ok(Some(ObservedResource {
+            id: desired.id.clone(),
+            kind: ResourceKind::Cgroup,
+            revision: desired.revision,
+            fingerprint: fingerprint(&attributes),
+            healthy: true,
+            attributes,
+        }))
+    }
+
+    fn ensure_parent_exists(root: &ScopedRoot, path: &str) -> Result<(), HandlerError> {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            let metadata = root
+                .metadata(parent)
+                .map_err(|error| HandlerError::new(format!("inspect delegated cgroup parent: {error}")))?;
+            if !metadata.is_dir() {
+                return Err(HandlerError::new("delegated cgroup parent is not a directory"));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_limit(
+        root: &ScopedRoot,
+        path: &str,
+        name: &str,
+        value: Option<String>,
+    ) -> Result<(), HandlerError> {
+        if let Some(value) = value {
+            root.write_control(&format!("{path}/{name}"), value.as_bytes())
+                .map_err(|error| HandlerError::new(format!("write cgroup {name}: {error}")))?;
+        }
+        Ok(())
+    }
+
+    fn desired_matches(
+        current: Option<&ObservedResource>,
+        desired: &TypedDesiredResource<CgroupSpec>,
+    ) -> bool {
+        if desired.spec.state == CgroupState::Absent {
+            return current.is_none();
+        }
+        let Some(current) = current else {
+            return false;
+        };
+        let matches = |name: &str, expected: Option<String>| {
+            expected.is_none_or(|value| {
+                current.attributes.get(name).and_then(Value::as_str) == Some(value.as_str())
+            })
+        };
+        matches(
+            "memory_max",
+            desired.spec.memory_max_bytes.map(|value| value.to_string()),
+        ) && matches(
+            "cpu_max",
+            desired
+                .spec
+                .cpu_max_quota
+                .zip(desired.spec.cpu_max_period)
+                .map(|(quota, period)| format!("{quota} {period}")),
+        ) && matches(
+            "pids_max",
+            desired.spec.pids_max.map(|value| value.to_string()),
+        )
+    }
+
+    fn restore_before(
+        root: &ScopedRoot,
+        desired: &TypedDesiredResource<CgroupSpec>,
+        before: &ObservedResource,
+    ) -> Result<(), HandlerError> {
+        let previous = [
+            ("memory.max", "memory_max"),
+            ("cpu.max", "cpu_max"),
+            ("pids.max", "pids_max"),
+        ];
+        for (file, key) in previous {
+            if let Some(value) = before.attributes.get(key).and_then(Value::as_str) {
+                root.write_control(&format!("{}/{file}", desired.spec.path), value.as_bytes())
+                    .map_err(|error| HandlerError::new(format!("restore cgroup {file}: {error}")))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TypedResourceHandler for CgroupV2Handler {
+    type Spec = CgroupSpec;
+
+    fn capabilities(&self) -> ResourceHandlerCapabilities {
+        ResourceHandlerCapabilities {
+            kind: ResourceKind::Cgroup,
+            schema_version: CgroupSpec::SCHEMA_VERSION,
+            can_observe: true,
+            can_apply: true,
+            can_rollback: true,
+            supported_platforms: vec!["linux".into()],
+            required_host_capabilities: vec![CGROUP_CAPABILITY.into()],
+        }
+    }
+
+    fn observe<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        _context: &'a OperationContext,
+    ) -> HandlerFuture<'a, Option<ObservedResource>> {
+        Box::pin(async move {
+            let root = self.open_root()?;
+            Self::observed(desired, &root)
+        })
+    }
+
+    fn plan(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        before: Option<&ObservedResource>,
+    ) -> Result<ExecutionPlan, HandlerError> {
+        if let Some(before) = before {
+            if before.id != desired.id || before.kind != ResourceKind::Cgroup || !before.healthy {
+                return Err(HandlerError::new("observed cgroup identity or health is invalid"));
+            }
+            if before.attributes.get("path").and_then(Value::as_str)
+                != Some(desired.spec.path.as_str())
+            {
+                return Err(HandlerError::new("observed cgroup path does not match desired path"));
+            }
+        }
+        let root = self.open_root()?;
+        Self::ensure_parent_exists(&root, &desired.spec.path)?;
+        let target = self.target(desired, &root)?;
+        Ok(ExecutionPlan {
+            summary: match desired.spec.state {
+                CgroupState::Present => format!("reconcile delegated cgroup {}", desired.spec.path),
+                CgroupState::Absent => format!("remove delegated cgroup {}", desired.spec.path),
+            },
+            reversible: true,
+            required_host_capabilities: vec![CGROUP_CAPABILITY.into()],
+            target,
+        })
+    }
+
+    fn apply<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        _plan: &'a ExecutionPlan,
+        before: Option<&'a ObservedResource>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, ()> {
+        Box::pin(async move {
+            let root = self.open_root()?;
+            self.ensure_target(desired, context, &root)?;
+            let current = Self::observed(desired, &root)?;
+            if current.as_ref().map(|value| &value.fingerprint)
+                != before.map(|value| &value.fingerprint)
+            {
+                return Err(HandlerError::new(
+                    "cgroup target changed after planning; refusing concurrent mutation",
+                ));
+            }
+            match desired.spec.state {
+                CgroupState::Absent => {
+                    if before.is_some() {
+                        root.remove_dir(&desired.spec.path).map_err(|error| {
+                            HandlerError::new(format!("remove delegated cgroup: {error}"))
+                        })?;
+                    }
+                }
+                CgroupState::Present => {
+                    if before.is_none() {
+                        root.create_dir(&desired.spec.path, 0o755).map_err(|error| {
+                            HandlerError::new(format!("create delegated cgroup: {error}"))
+                        })?;
+                    }
+                    Self::write_limit(
+                        &root,
+                        &desired.spec.path,
+                        "memory.max",
+                        desired.spec.memory_max_bytes.map(|value| value.to_string()),
+                    )?;
+                    Self::write_limit(
+                        &root,
+                        &desired.spec.path,
+                        "cpu.max",
+                        desired
+                            .spec
+                            .cpu_max_quota
+                            .zip(desired.spec.cpu_max_period)
+                            .map(|(quota, period)| format!("{quota} {period}")),
+                    )?;
+                    Self::write_limit(
+                        &root,
+                        &desired.spec.path,
+                        "pids.max",
+                        desired.spec.pids_max.map(|value| value.to_string()),
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn rollback<'a>(
+        &'a self,
+        desired: &'a TypedDesiredResource<Self::Spec>,
+        before: Option<&'a ObservedResource>,
+        context: &'a OperationContext,
+    ) -> HandlerFuture<'a, ()> {
+        Box::pin(async move {
+            let root = self.open_root()?;
+            self.ensure_target(desired, context, &root)?;
+            let current = Self::observed(desired, &root)?;
+            if let Some(before) = before {
+                if current.as_ref().is_some_and(|value| value.fingerprint == before.fingerprint) {
+                    return Ok(());
+                }
+                if !Self::desired_matches(current.as_ref(), desired) {
+                    return Err(HandlerError::new(
+                        "cgroup target changed outside this operation; refusing rollback",
+                    ));
+                }
+                if current.is_none() {
+                    Self::ensure_parent_exists(&root, &desired.spec.path)?;
+                    root.create_dir(&desired.spec.path, 0o755).map_err(|error| {
+                        HandlerError::new(format!("restore delegated cgroup directory: {error}"))
+                    })?;
+                }
+                Self::restore_before(&root, desired, before)?;
+            } else if let Some(current) = current {
+                if !Self::desired_matches(Some(&current), desired) {
+                    return Err(HandlerError::new(
+                        "new cgroup target changed outside this operation; refusing rollback",
+                    ));
+                }
+                root.remove_dir(&desired.spec.path).map_err(|error| {
+                    HandlerError::new(format!("rollback delegated cgroup creation: {error}"))
+                })?;
+            }
+            Ok(())
+        })
+    }
+}
