@@ -543,3 +543,171 @@ impl TypedResourceHandler for WorkloadHandler {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusty_runtime::{
+        handler::{ExecutionPrincipal, OperationContext},
+        model::{ResourceId, WorkloadPort, WorkloadTransportProtocol},
+        transaction::OperationAction,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct FakeWorkloadAdapter {
+        current: Mutex<Option<WorkloadSnapshot>>,
+        fail_start_once: AtomicBool,
+        next_id: Mutex<u64>,
+    }
+
+    impl WorkloadAdapter for FakeWorkloadAdapter {
+        fn inspect(&self, _name: &str) -> Result<Option<WorkloadSnapshot>, HandlerError> {
+            Ok(self.current.lock().unwrap().clone())
+        }
+
+        fn create(&self, spec: &WorkloadSpec, resource_id: &str) -> Result<(), HandlerError> {
+            let mut next = self.next_id.lock().unwrap();
+            *next += 1;
+            *self.current.lock().unwrap() = Some(WorkloadSnapshot {
+                container_id: format!("container-{}", *next),
+                resource_id: resource_id.to_owned(),
+                spec: CommandWorkloadAdapter::config_spec(spec),
+                running: false,
+            });
+            Ok(())
+        }
+
+        fn start(&self, _name: &str) -> Result<(), HandlerError> {
+            if self.fail_start_once.swap(false, Ordering::SeqCst) {
+                return Err(HandlerError::new("injected workload start failure"));
+            }
+            if let Some(snapshot) = self.current.lock().unwrap().as_mut() {
+                snapshot.running = true;
+            }
+            Ok(())
+        }
+
+        fn stop(&self, _name: &str) -> Result<(), HandlerError> {
+            if let Some(snapshot) = self.current.lock().unwrap().as_mut() {
+                snapshot.running = false;
+            }
+            Ok(())
+        }
+
+        fn remove(&self, _name: &str) -> Result<(), HandlerError> {
+            *self.current.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    fn spec(digest: &str, state: WorkloadState) -> WorkloadSpec {
+        WorkloadSpec {
+            runtime: WorkloadRuntime::Docker,
+            name: "eyval-api".into(),
+            image: "registry.example.test/eyval/api".into(),
+            image_digest: digest.into(),
+            state,
+            ports: vec![WorkloadPort {
+                host_ip: Some("127.0.0.1".parse().unwrap()),
+                host_port: 8080,
+                container_port: 8080,
+                protocol: WorkloadTransportProtocol::Tcp,
+            }],
+            memory_max_bytes: Some(536870912),
+            cpu_quota_percent: Some(100),
+            pids_max: Some(128),
+        }
+    }
+
+    fn desired(digest: &str, state: WorkloadState) -> TypedDesiredResource<WorkloadSpec> {
+        TypedDesiredResource {
+            id: ResourceId::new("workload-api").unwrap(),
+            kind: ResourceKind::Workload,
+            revision: 1,
+            spec: spec(digest, state),
+        }
+    }
+
+    fn context(desired: &TypedDesiredResource<WorkloadSpec>, target: TargetIdentity) -> OperationContext {
+        OperationContext {
+            operation_id: "workload-op".into(),
+            idempotency_key: "workload-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: Some(target),
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_removes_a_new_workload_after_start_failure() {
+        let adapter = Arc::new(FakeWorkloadAdapter::default());
+        adapter.fail_start_once.store(true, Ordering::SeqCst);
+        let handler = WorkloadHandler::new(adapter.clone(), adapter.clone());
+        let desired = desired(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            WorkloadState::Running,
+        );
+        let initial_context = OperationContext {
+            operation_id: "workload-op".into(),
+            idempotency_key: "workload-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: None,
+        };
+        let before = handler.observe(&desired, &initial_context).await.unwrap();
+        assert!(before.is_none());
+        let plan = handler.plan(&desired, before.as_ref()).unwrap();
+        let context = context(&desired, plan.target.clone());
+
+        assert!(handler.apply(&desired, &plan, before.as_ref(), &context).await.is_err());
+        assert!(adapter.current.lock().unwrap().is_some());
+        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        assert!(adapter.current.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn rollback_recreates_the_previous_workload_after_failed_replacement() {
+        let adapter = Arc::new(FakeWorkloadAdapter::default());
+        let old_spec = spec(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            WorkloadState::Present,
+        );
+        adapter.create(&old_spec, "workload-api").unwrap();
+        adapter.start("eyval-api").unwrap();
+
+        let handler = WorkloadHandler::new(adapter.clone(), adapter.clone());
+        let desired = desired(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            WorkloadState::Running,
+        );
+        let initial_context = OperationContext {
+            operation_id: "workload-op".into(),
+            idempotency_key: "workload-idem".into(),
+            action: OperationAction::Apply,
+            principal: ExecutionPrincipal::system(),
+            resource_id: desired.id.clone(),
+            revision: desired.revision,
+            host_context: None,
+            target: None,
+        };
+        let before = handler.observe(&desired, &initial_context).await.unwrap();
+        assert!(before.is_some());
+        let plan = handler.plan(&desired, before.as_ref()).unwrap();
+        let context = context(&desired, plan.target.clone());
+        adapter.fail_start_once.store(true, Ordering::SeqCst);
+
+        assert!(handler.apply(&desired, &plan, before.as_ref(), &context).await.is_err());
+        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+
+        let restored = adapter.current.lock().unwrap().clone().unwrap();
+        assert_eq!(restored.spec.image_digest, old_spec.image_digest);
+        assert!(restored.running);
+    }
+}
