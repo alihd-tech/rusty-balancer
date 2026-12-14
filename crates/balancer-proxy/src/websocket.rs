@@ -220,14 +220,14 @@ mod tests {
                 loop {
                     socket.read_exact(&mut byte).await.unwrap();
                     request.push(byte[0]);
-                    if request.ends_with(b"\\r\\n\\r\\n") {
+                    if request.ends_with(b"\r\n\r\n") {
                         break;
                     }
                     assert!(request.len() < 16 * 1024, "upstream request headers exceeded bound");
                 }
                 let body = "authentication required";
                 let response = format!(
-                    "HTTP/1.1 {status} {reason}\\r\\nContent-Length: {}\\r\\nWWW-Authenticate: Basic realm=\\\"eyval\\\"\\r\\nConnection: close\\r\\n\\r\\n{body}",
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nWWW-Authenticate: Basic realm=\"eyval\"\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
@@ -276,7 +276,7 @@ mod tests {
             assert_eq!(response.status().as_u16(), expected_status);
             assert_eq!(
                 response.headers().get(header::WWW_AUTHENTICATE).unwrap(),
-                "Basic realm=\\\"eyval\\\""
+                "Basic realm=\"eyval\""
             );
             let body = axum::body::to_bytes(response.into_body(), 1024)
                 .await
