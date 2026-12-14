@@ -456,8 +456,10 @@ impl TargetIdentity {
             | (ResourceKind::Cgroup, TargetScope::Cgroup { .. })
             | (ResourceKind::Filesystem, TargetScope::FilesystemRoot { .. })
             | (
-                ResourceKind::FirewallPolicy | ResourceKind::Workload
-                | ResourceKind::ProxyRoute | ResourceKind::RuntimeConfig,
+                ResourceKind::FirewallPolicy
+                | ResourceKind::Workload
+                | ResourceKind::ProxyRoute
+                | ResourceKind::RuntimeConfig,
                 TargetScope::Host,
             ) => {}
             (ResourceKind::Network, _)
