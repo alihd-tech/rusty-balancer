@@ -688,6 +688,29 @@ impl HostInspector for LinuxHost {
                 }
                 Err(error) => unknown(format!("could not inspect target cgroup: {error}")),
             },
+            TargetScope::FilesystemRoot {
+                path,
+                device,
+                inode,
+            } => match std::fs::symlink_metadata(path) {
+                Ok(metadata)
+                    if metadata.is_dir()
+                        && !metadata.file_type().is_symlink()
+                        && metadata.dev() == *device
+                        && metadata.ino() == *inode =>
+                {
+                    TargetValidation::verified(
+                        target,
+                        &current,
+                        "scoped filesystem root path, device and inode identities match",
+                    )
+                }
+                Ok(_) => mismatch("scoped filesystem root identity changed".into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    mismatch("scoped filesystem root no longer exists".into())
+                }
+                Err(error) => unknown(format!("could not inspect scoped filesystem root: {error}")),
+            },
             TargetScope::SystemdUnit {
                 unit,
                 invocation_id,
