@@ -2,6 +2,7 @@
 //! This crate deliberately contains no Linux syscalls and no Server OS dependencies.
 
 pub mod engine;
+pub mod eyval;
 pub mod handler;
 pub mod host;
 pub mod lifecycle;
@@ -32,8 +33,8 @@ pub use model::{
     ResourceValidationError, RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue, RuntimeSnapshot,
     ServiceSpec, ServiceState, TransportProtocol, TypedDesiredResource,
 };
-pub use store::{FileStateStore, StateStore, StoreError};
+pub use store::{FileStateStore, StateStore, StateStoreLock, StoreError};
 pub use transaction::{
-    OperationAction, OperationAuthorization, OperationJournal, OperationPhase, OperationPlanRecord,
+    OperationAction, OperationAuthorization, OperationCorrelation, OperationJournal, OperationPhase, OperationPlanRecord,
     RuntimeOperation,
 };
