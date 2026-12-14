@@ -429,8 +429,7 @@ mod tests {
     use crate::{
         handler::ExecutionPrincipal,
         host::{TargetIdentity, TargetScope},
-        model::{DesiredResource, ResourceKind},
-        transaction::OperationCorrelation,
+        model::ResourceKind,
     };
     use serde_json::json;
 
