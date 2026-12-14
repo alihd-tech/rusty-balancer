@@ -420,17 +420,16 @@ mod tests {
             max_body_bytes: 100,
         });
         let stream = futures_util::stream::unfold(0, |index| async move {
-            if index < 5 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                Some((
-                    Ok::<Bytes, std::io::Error>(Bytes::new()),
-                    index + 1,
-                ))
-            } else {
-                Some((
+            match index {
+                0..=4 => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    Some((Ok::<Bytes, std::io::Error>(Bytes::new()), index + 1))
+                }
+                5 => Some((
                     Ok::<Bytes, std::io::Error>(Bytes::from_static(b"late")),
-                    index + 1,
-                ))
+                    6,
+                )),
+                _ => None,
             }
         });
         let response = http::Response::builder()
