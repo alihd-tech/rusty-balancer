@@ -6,6 +6,7 @@ use balancer_config::CacheConfig;
 use bytes::{Bytes, BytesMut};
 use http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use http_body::Body as HttpBody;
+use http_body_util::BodyExt;
 use std::{
     collections::HashMap,
     sync::{
