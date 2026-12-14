@@ -7,8 +7,8 @@ use std::{
 use serde_json::{json, Value};
 use rusty_runtime::{
     fingerprint,
-    handler::{HandlerError, HandlerFuture, ObservedResource, OperationContext},
-    model::{FilesystemSpec, FilesystemState, ResourceKind, ResourceSpecType, TypedDesiredResource},
+    handler::{HandlerError, HandlerFuture, OperationContext},
+    model::{FilesystemSpec, FilesystemState, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource},
     ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
 };
 
