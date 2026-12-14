@@ -99,12 +99,6 @@ impl Endpoint {
         self.verified.store(true, Ordering::Release);
         self.healthy.store(true, Ordering::Release);
     }
-    fn reset_passive(&self) {
-        let mut state = self.passive.lock().unwrap_or_else(|e| e.into_inner());
-        state.consecutive_failures = 0;
-        state.ejected_until = None;
-        state.half_open_in_flight = false;
-    }
     pub fn observe_success(&self) {
         self.observed.store(true, Ordering::Release);
         let mut state = self.passive.lock().unwrap_or_else(|e| e.into_inner());
