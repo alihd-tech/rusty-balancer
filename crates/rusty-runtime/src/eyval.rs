@@ -333,8 +333,13 @@ impl EyvalExecutionAuthorizer {
             {
                 return Err(denied("Eyval delegation policy epoch does not match the decision"));
             }
-        } else if authority.authenticated_principal != authority.effective_principal {
-            return Err(denied("a different effective principal requires an explicit delegation"));
+        } else if authority.authenticated_principal != authority.effective_principal
+            || authority
+                .initiator
+                .as_ref()
+                .is_some_and(|initiator| initiator != &authority.authenticated_principal)
+        {
+            return Err(denied("a different effective or initiating principal requires an explicit delegation"));
         }
 
         Ok(())
