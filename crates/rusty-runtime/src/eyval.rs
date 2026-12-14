@@ -225,7 +225,9 @@ impl EyvalExecutionAuthorizer {
         validate_identifier(&self.caller.session_id, "sessionId")?;
 
         if operation.offline_authority_grant.is_some() {
-            return Err(denied("signed offline grants are not enabled for this host-runtime integration"));
+            return Err(denied(
+                "signed offline grants are not enabled for this host-runtime integration",
+            ));
         }
         if operation.authority.decision.outcome != "allow" {
             return Err(denied("Eyval authorization decision is not allow"));
@@ -444,7 +446,9 @@ impl ExecutionAuthorizer for EyvalExecutionAuthorizer {
     }
 }
 
-fn only_target(targets: &[EyvalResourceReference]) -> Result<&EyvalResourceReference, AuthorizationError> {
+fn only_target(
+    targets: &[EyvalResourceReference],
+) -> Result<&EyvalResourceReference, AuthorizationError> {
     if targets.len() != 1 {
         return Err(denied(
             "the initial Rusty host adapter accepts exactly one Eyval target per operation",
@@ -595,7 +599,8 @@ mod tests {
             "createdAt": "2026-12-14T00:00:00Z",
             "expiresAt": "2026-12-14T23:00:00Z",
             "idempotencyKey": "eyval-idempotency-1"
-        })).unwrap();
+        }))
+        .unwrap();
         (attempt, dispatch)
     }
 
