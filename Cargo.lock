@@ -1828,6 +1828,7 @@ name = "rusty-host-linux"
 version = "1.2.0"
 dependencies = [
  "base64",
+ "ipnet",
  "libc",
  "rusty-runtime",
  "serde",
