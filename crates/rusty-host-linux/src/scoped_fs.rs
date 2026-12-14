@@ -150,7 +150,7 @@ impl ScopedRoot {
     }
 
     pub(crate) fn read_file(&self, path: &str, max_bytes: usize) -> io::Result<(Vec<u8>, Metadata)> {
-        let mut file = self.open_relative(path, libc::O_RDONLY, 0)?;
+        let file = self.open_relative(path, libc::O_RDONLY, 0)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() > max_bytes as u64 {
             return Err(io::Error::new(
