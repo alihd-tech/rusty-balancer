@@ -8,10 +8,10 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rusty_runtime::{
     fingerprint,
-    handler::{HandlerError, HandlerFuture, ObservedResource, OperationContext},
+    handler::{HandlerError, HandlerFuture, OperationContext},
     model::{
         ResourceKind, ResourceSpecType, TypedDesiredResource, WorkloadRuntime, WorkloadSpec,
-        WorkloadState,
+        WorkloadState, WorkloadTransportProtocol, ObservedResource,
     },
     ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
 };
@@ -96,7 +96,7 @@ impl CommandWorkloadAdapter {
         let encoded = serde_json::to_vec(&config)
             .map_err(|_| HandlerError::new("could not encode managed workload specification"))?;
         let spec_json = URL_SAFE_NO_PAD.encode(encoded);
-        let spec_hash = fingerprint(&config);
+        let spec_hash = fingerprint(&serde_json::to_value(&config).map_err(|_| HandlerError::new("could not fingerprint managed workload spec"))?);
         let _ = resource_id;
         Ok((spec_json, spec_hash))
     }
@@ -141,8 +141,8 @@ impl CommandWorkloadAdapter {
                 format!("{host_ip}:{}", port.host_port)
             };
             let protocol = match port.protocol {
-                crate::model::WorkloadTransportProtocol::Tcp => "tcp",
-                crate::model::WorkloadTransportProtocol::Udp => "udp",
+                WorkloadTransportProtocol::Tcp => "tcp",
+                WorkloadTransportProtocol::Udp => "udp",
             };
             args.extend([
                 "--publish".into(),
@@ -200,7 +200,7 @@ impl WorkloadAdapter for CommandWorkloadAdapter {
             .map_err(|_| HandlerError::new("managed container spec snapshot cannot be decoded"))?;
         let stored_hash = labels.get("eyval.spec-sha256").and_then(Value::as_str)
             .ok_or_else(|| HandlerError::new("managed container omitted its spec fingerprint"))?;
-        if spec.state != WorkloadState::Present || stored_hash != fingerprint(&spec) {
+        if spec.state != WorkloadState::Present || stored_hash != fingerprint(&serde_json::to_value(&spec).map_err(|_| HandlerError::new("could not fingerprint stored workload spec"))?) {
             return Err(HandlerError::new("managed container spec snapshot failed its integrity check"));
         }
         let container_id = value.get("Id").and_then(Value::as_str)
@@ -284,7 +284,7 @@ impl WorkloadHandler {
             "container_id": snapshot.container_id,
             "resource_id": snapshot.resource_id,
             "spec": snapshot.spec,
-            "spec_fingerprint": fingerprint(&snapshot.spec),
+            "spec_fingerprint": fingerprint(&serde_json::to_value(&snapshot.spec).unwrap_or(Value::Null)),
             "running": snapshot.running,
             "runtime": format!("{:?}", desired.spec.runtime).to_ascii_lowercase()
         });
