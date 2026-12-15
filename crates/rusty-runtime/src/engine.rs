@@ -8,8 +8,8 @@ use crate::{
     model::{DesiredResource, ObservedResource, ResourceId, RuntimeSnapshot},
     store::{StateStore, StoreError},
     transaction::{
-        OperationAction, OperationAuthorization, OperationCorrelation, OperationPhase,
-        RuntimeOperation,
+        ConsumedOperationAttempt, OperationAction, OperationAuthorization, OperationCorrelation,
+        OperationPhase, RuntimeOperation,
     },
 };
 use sha2::{Digest, Sha256};
@@ -256,7 +256,10 @@ impl<S: StateStore> ReconcileEngine<S> {
             let operation_id = operation_id(resource);
             let previous_operation = snapshot.operations.get(&operation_id).cloned();
             if let Some(correlation) = correlation {
-                let attempt_was_consumed = snapshot.operations.operations.iter().any(|operation| {
+                let attempt_was_consumed = snapshot.operations.has_consumed_attempt(
+                    &correlation.operation_id,
+                    &correlation.attempt_id,
+                ) || snapshot.operations.operations.iter().any(|operation| {
                     operation.external_operation_id.as_deref()
                         == Some(correlation.operation_id.as_str())
                         && operation.attempt_id.as_deref() == Some(correlation.attempt_id.as_str())
@@ -289,6 +292,12 @@ impl<S: StateStore> ReconcileEngine<S> {
                     report.failed.push((resource.id.clone(), detail));
                     continue;
                 }
+
+                snapshot.operations.record_consumed_attempt(ConsumedOperationAttempt {
+                    external_operation_id: correlation.operation_id.clone(),
+                    attempt_id: correlation.attempt_id.clone(),
+                    idempotency_key: correlation.idempotency_key.clone(),
+                });
             }
             snapshot
                 .desired
@@ -2260,6 +2269,24 @@ mod tests {
         );
         assert_eq!(operation.attempt_id.as_deref(), Some("attempt-1"));
         assert_eq!(operation.idempotency_key, "eyval-idempotency-1");
+
+        let second_attempt = OperationCorrelation::new(
+            "eyval-operation-1",
+            "attempt-2",
+            "eyval-idempotency-1",
+        )
+        .unwrap();
+        let second = engine
+            .reconcile_authorized(
+                std::slice::from_ref(&desired),
+                ExecutionPrincipal::system(),
+                &AllowAllAuthorizer,
+                &second_attempt,
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.unchanged, 1);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
 
         let replay_desired = DesiredResource {
             revision: desired.revision + 1,
