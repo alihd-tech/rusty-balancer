@@ -1,7 +1,11 @@
 use crate::{
     engine::{ReconcileEngine, ReconcileReport},
+    eyval::{
+        EyvalCallerContext, EyvalExecutionAuthorizer, EyvalLocalIdentity, EyvalMutationGate,
+        EyvalRuntimeReconcileRequest,
+    },
     handler::{
-        CapabilityGatedAuthorizer, ExecutionAuthorizer, ExecutionPrincipal,
+        AuthorizationError, CapabilityGatedAuthorizer, ExecutionAuthorizer, ExecutionPrincipal,
         ResourceHandlerCapabilities, ResourceHandlerRegistry,
     },
     host::{
@@ -10,6 +14,7 @@ use crate::{
     },
     model::{DesiredResource, ResourceKind},
     store::{StateStore, StateStoreWriterLock, StoreError},
+    transaction::OperationCorrelation,
 };
 use serde::Serialize;
 use std::{
@@ -280,6 +285,37 @@ impl std::error::Error for RuntimeBootstrapError {
     }
 }
 
+
+#[derive(Debug)]
+pub enum EyvalReconcileError {
+    Authorization(AuthorizationError),
+    Store(StoreError),
+}
+
+impl fmt::Display for EyvalReconcileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Authorization(error) => write!(f, "Eyval runtime authorization failed: {error}"),
+            Self::Store(error) => write!(f, "Eyval runtime reconciliation failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EyvalReconcileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Authorization(error) => Some(error),
+            Self::Store(error) => Some(error),
+        }
+    }
+}
+
+impl From<AuthorizationError> for EyvalReconcileError {
+    fn from(error: AuthorizationError) -> Self {
+        Self::Authorization(error)
+    }
+}
+
 pub struct RuntimeLifecycle<S> {
     engine: ReconcileEngine<S>,
     status: RuntimeStatusHandle,
@@ -430,6 +466,78 @@ impl<S: StateStore> RuntimeLifecycle<S> {
             Err(error) => {
                 self.status.mark_failed(error.to_string());
                 Err(error)
+            }
+        }
+    }
+
+
+    /// Execute a single protocol-v3 Eyval dispatch. The caller context must be
+    /// derived from authenticated local IPC peer credentials, and local identity
+    /// must come from the API-owned installation identity store. The mutation
+    /// gate defaults to Disabled and must only be advanced after installation
+    /// acceptance.
+    pub async fn reconcile_eyval_v3(
+        &self,
+        request: EyvalRuntimeReconcileRequest,
+        caller: EyvalCallerContext,
+        local_identity: EyvalLocalIdentity,
+        mutation_gate: EyvalMutationGate,
+    ) -> Result<ReconcileReport, EyvalReconcileError> {
+        request.validate_protocol_version()?;
+
+        let idempotency_key = request
+            .operation
+            .idempotency_key
+            .clone()
+            .ok_or_else(|| {
+                AuthorizationError::new("Eyval runtime dispatch requires an idempotency key")
+            })?;
+        let correlation = OperationCorrelation::new(
+            request.operation.operation_id.clone(),
+            request.attempt.attempt_id.clone(),
+            idempotency_key,
+        )
+        .map_err(AuthorizationError::new)?;
+        let principal = ExecutionPrincipal::new(
+            request.operation.authority.effective_principal.id.clone(),
+        )?;
+        let authorizer = EyvalExecutionAuthorizer::new(
+            request.operation,
+            request.attempt,
+            request.dispatch,
+            caller,
+            local_identity,
+            mutation_gate.is_enabled(),
+        )?;
+
+        self.refresh_host_capabilities().await;
+        self.status.set_phase(RuntimePhase::Reconciling);
+        let guarded_authorizer =
+            CapabilityGatedAuthorizer::new(authorizer, self.capability_gate.clone());
+        let desired = [request.desired];
+
+        match self
+            .engine
+            .reconcile_authorized(
+                &desired,
+                principal,
+                &guarded_authorizer,
+                &correlation,
+            )
+            .await
+        {
+            Ok(report) => {
+                self.status.set_recovery(RecoverySummary::from(&report));
+                self.status.set_phase(if report.failed.is_empty() {
+                    RuntimePhase::Ready
+                } else {
+                    RuntimePhase::Degraded
+                });
+                Ok(report)
+            }
+            Err(error) => {
+                self.status.mark_failed(error.to_string());
+                Err(EyvalReconcileError::Store(error))
             }
         }
     }
