@@ -1,4 +1,5 @@
 use crate::{
+    engine::fingerprint,
     host::{CapabilityState, HostCapabilityGate, HostExecutionContext, TargetIdentity},
     model::{
         DesiredResource, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
@@ -344,6 +345,20 @@ pub trait TypedResourceHandler: Send + Sync + 'static {
 
     fn capabilities(&self) -> ResourceHandlerCapabilities;
 
+    /// Compare observed host state with the typed desired state. Providers with
+    /// partial or resource-specific semantics override this method.
+    fn is_converged(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        observed: Option<&ObservedResource>,
+    ) -> bool {
+        observed.is_some_and(|observed| {
+            observed.healthy
+                && observed.fingerprint
+                    == fingerprint(&serde_json::to_value(&desired.spec).unwrap_or(serde_json::Value::Null))
+        })
+    }
+
     fn observe<'a>(
         &'a self,
         desired: &'a TypedDesiredResource<Self::Spec>,
@@ -376,6 +391,11 @@ pub trait TypedResourceHandler: Send + Sync + 'static {
 
 pub(crate) trait ErasedResourceHandler: Send + Sync {
     fn capabilities(&self) -> ResourceHandlerCapabilities;
+    fn is_converged(
+        &self,
+        desired: &DesiredResource,
+        observed: Option<&ObservedResource>,
+    ) -> bool;
     fn observe<'a>(
         &'a self,
         desired: &'a DesiredResource,
@@ -419,6 +439,22 @@ impl<H: TypedResourceHandler> TypedHandlerAdapter<H> {
 impl<H: TypedResourceHandler> ErasedResourceHandler for TypedHandlerAdapter<H> {
     fn capabilities(&self) -> ResourceHandlerCapabilities {
         self.inner.capabilities()
+    }
+
+    fn is_converged(
+        &self,
+        desired: &DesiredResource,
+        observed: Option<&ObservedResource>,
+    ) -> bool {
+        let Ok(typed) = self.decode(desired) else {
+            return false;
+        };
+        if let Some(observed) = observed {
+            if observed.id != desired.id || observed.kind != desired.kind || !observed.healthy {
+                return false;
+            }
+        }
+        self.inner.is_converged(&typed, observed)
     }
 
     fn observe<'a>(

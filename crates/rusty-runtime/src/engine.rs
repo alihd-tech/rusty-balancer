@@ -540,10 +540,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 }
             }
 
-            if observed
-                .as_ref()
-                .is_some_and(|actual| is_converged(resource, actual))
-            {
+            if handler.is_converged(resource, observed.as_ref()) {
                 let mut operation = previous_operation.clone().or_else(|| {
                     correlation.map(|correlation| {
                         RuntimeOperation::for_resource(
@@ -970,15 +967,15 @@ impl<S: StateStore> ReconcileEngine<S> {
 
             let verified = handler.observe(resource, &verify_context).await;
             match verified {
-                Ok(Some(actual))
-                    if actual.id == resource.id
-                        && actual.kind == resource.kind
-                        && is_converged(resource, &actual) =>
-                {
+                Ok(actual) if handler.is_converged(resource, actual.as_ref()) => {
                     operation.phase = OperationPhase::Committed;
-                    operation.after = Some(actual.clone());
+                    operation.after = actual.clone();
                     operation.detail = None;
-                    snapshot.observed.insert(resource.id.clone(), actual);
+                    if let Some(actual) = actual {
+                        snapshot.observed.insert(resource.id.clone(), actual);
+                    } else {
+                        snapshot.observed.remove(&resource.id);
+                    }
                     snapshot.operations.record(operation);
                     report.applied += 1;
                 }
@@ -1477,13 +1474,6 @@ fn matches_before(before: Option<&ObservedResource>, actual: Option<&ObservedRes
         }
         _ => false,
     }
-}
-
-fn is_converged(desired: &DesiredResource, observed: &ObservedResource) -> bool {
-    observed.id == desired.id
-        && observed.kind == desired.kind
-        && observed.healthy
-        && observed.fingerprint == fingerprint(&desired.spec)
 }
 
 pub fn fingerprint(value: &serde_json::Value) -> String {
