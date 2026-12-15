@@ -516,17 +516,14 @@ impl TypedResourceHandler for WorkloadHandler {
                 ));
             }
 
-            match desired.spec.state {
-                WorkloadState::Absent => {
-                    if let Some(snapshot) = current.as_ref() {
-                        if snapshot.running {
-                            adapter.stop(&desired.spec.name)?;
-                        }
-                        adapter.remove(&desired.spec.name)?;
+            if desired.spec.state == WorkloadState::Absent {
+                if let Some(snapshot) = current.as_ref() {
+                    if snapshot.running {
+                        adapter.stop(&desired.spec.name)?;
                     }
-                    return Ok(());
+                    adapter.remove(&desired.spec.name)?;
                 }
-                _ => {}
+                return Ok(());
             }
 
             let desired_config = Self::config_spec(&desired.spec);
