@@ -39,7 +39,6 @@ struct RollbackRequest<'a> {
     handler: &'a dyn crate::handler::ErasedResourceHandler,
     resource: &'a DesiredResource,
     capabilities: &'a ResourceHandlerCapabilities,
-    principal: &'a ExecutionPrincipal,
     operation: &'a mut RuntimeOperation,
     before: Option<ObservedResource>,
     required_host_capabilities: Vec<String>,
@@ -209,6 +208,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         let authorization = AuthorizationContext {
             authorizer,
             correlation,
+            principal: &principal,
         };
         let mut report = ReconcileReport::default();
         let mut seen = HashSet::new();
