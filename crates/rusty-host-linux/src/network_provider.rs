@@ -470,7 +470,7 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
             && desired
                 .spec
                 .mtu
-                .map_or(true, |expected| mtu == Some(expected))
+                .is_none_or(|expected| mtu == Some(expected))
     }
 
     fn observe<'a>(
