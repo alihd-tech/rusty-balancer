@@ -143,7 +143,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             principal,
             false,
             self.authorizer.as_ref(),
-            correlation,
+            self.operation_correlation.as_ref(),
         )
         .await
     }
@@ -1058,18 +1058,9 @@ impl<S: StateStore> ReconcileEngine<S> {
         scope: AuthorizationScope<'_>,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
         authorizer.authorize(&AuthorizationRequest {
-            operation_id: self
-                .operation_correlation
-                .as_ref()
-                .map(|value| value.operation_id.clone()),
-            attempt_id: self
-                .operation_correlation
-                .as_ref()
-                .map(|value| value.attempt_id.clone()),
-            idempotency_key: self
-                .operation_correlation
-                .as_ref()
-                .map(|value| value.idempotency_key.clone()),
+            operation_id: correlation.map(|value| value.operation_id.clone()),
+            attempt_id: correlation.map(|value| value.attempt_id.clone()),
+            idempotency_key: correlation.map(|value| value.idempotency_key.clone()),
             principal: principal.clone(),
             action,
             resource_id: resource.id.clone(),

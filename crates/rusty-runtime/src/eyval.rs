@@ -153,7 +153,7 @@ pub struct EyvalCallerContext {
 /// Strict protocol-v3 request accepted by the Rusty Runtime adapter.
 /// Caller credentials and local installation identity are supplied separately
 /// by the trusted Unix-socket/API adapter, never by this payload.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalRuntimeReconcileRequest {
     pub protocol_version: u32,
@@ -472,6 +472,7 @@ impl EyvalExecutionAuthorizer {
     fn validate_request(&self, request: &AuthorizationRequest) -> Result<(), AuthorizationError> {
         let operation = &self.operation;
         let target = only_target(&operation.targets)?;
+        let dispatch_expires_at = timestamp(&self.dispatch.expires_at)?;
         if request.operation_id.as_deref() != Some(operation.operation_id.as_str())
             || request.attempt_id.as_deref() != Some(self.attempt.attempt_id.as_str())
             || request.idempotency_key.as_deref() != operation.idempotency_key.as_deref()
