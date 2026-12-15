@@ -255,20 +255,38 @@ impl<S: StateStore> ReconcileEngine<S> {
 
             let operation_id = operation_id(resource);
             let previous_operation = snapshot.operations.get(&operation_id).cloned();
-            if let (Some(correlation), Some(previous)) = (correlation, previous_operation.as_ref())
-            {
-                if previous.external_operation_id.as_deref()
-                    == Some(correlation.operation_id.as_str())
-                    && previous.attempt_id.as_deref() == Some(correlation.attempt_id.as_str())
-                {
-                    let detail = "Eyval attempt ID has already been consumed for this local operation; submit a fresh attempt".to_owned();
+            if let Some(correlation) = correlation {
+                let attempt_was_consumed = snapshot.operations.operations.iter().any(|operation| {
+                    operation.external_operation_id.as_deref()
+                        == Some(correlation.operation_id.as_str())
+                        && operation.attempt_id.as_deref()
+                            == Some(correlation.attempt_id.as_str())
+                });
+                if attempt_was_consumed {
+                    let detail = "Eyval attempt ID has already been consumed for this logical operation; submit a fresh attempt".to_owned();
                     report.failed.push((resource.id.clone(), detail));
                     continue;
                 }
-                if !previous.phase.is_terminal()
-                    && previous.external_operation_id.as_deref()
-                        != Some(correlation.operation_id.as_str())
-                {
+
+                let pending_other_local_operation = snapshot.operations.operations.iter().any(
+                    |operation| {
+                        operation.id != operation_id
+                            && !operation.phase.is_terminal()
+                            && operation.external_operation_id.as_deref()
+                                == Some(correlation.operation_id.as_str())
+                    },
+                );
+                if pending_other_local_operation {
+                    let detail = "Eyval operation already has an interrupted local operation under a different resource revision; startup recovery must classify it before a fresh attempt".to_owned();
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
+                }
+
+                if previous_operation.as_ref().is_some_and(|previous| {
+                    !previous.phase.is_terminal()
+                        && previous.external_operation_id.as_deref()
+                            != Some(correlation.operation_id.as_str())
+                }) {
                     let detail = "pending local operation is bound to a different or missing Eyval operation identity; refusing cross-operation recovery".to_owned();
                     report.failed.push((resource.id.clone(), detail));
                     continue;
@@ -2163,9 +2181,13 @@ mod tests {
         assert_eq!(operation.attempt_id.as_deref(), Some("attempt-1"));
         assert_eq!(operation.idempotency_key, "eyval-idempotency-1");
 
+        let replay_desired = DesiredResource {
+            revision: desired.revision + 1,
+            ..desired.clone()
+        };
         let replay = engine
             .reconcile_authorized(
-                std::slice::from_ref(&desired),
+                std::slice::from_ref(&replay_desired),
                 ExecutionPrincipal::system(),
                 &AllowAllAuthorizer,
                 &correlation,
