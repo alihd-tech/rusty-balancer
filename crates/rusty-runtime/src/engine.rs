@@ -360,7 +360,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 observe_target.clone(),
                 observe_host_context.clone(),
-                self.operation_correlation.as_ref(),
+                correlation,
             );
             let observe_grant = match self.authorize(
                 authorizer,
@@ -694,6 +694,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 &plan.required_host_capabilities,
             );
             let apply_grant = match self.authorize(
+            authorizer,
+            correlation,
                 &principal,
                 resource,
                 OperationAction::Apply,
@@ -731,7 +733,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                     observed.clone(),
                 ),
             };
-            if let Some(correlation) = self.operation_correlation.as_ref() {
+            if let Some(correlation) = correlation {
                 operation.external_operation_id = Some(correlation.operation_id.clone());
                 operation.attempt_id = Some(correlation.attempt_id.clone());
                 operation.idempotency_key = correlation.idempotency_key.clone();
@@ -789,7 +791,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Apply,
                 Some(plan.target.clone()),
                 Some(operation_host_context.clone()),
-                self.operation_correlation.as_ref(),
+                correlation,
             );
             let apply_result = handler
                 .apply(resource, &plan, operation.before.as_ref(), &apply_context)
@@ -831,7 +833,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 OperationAction::Observe,
                 Some(plan.target.clone()),
                 Some(operation_host_context.clone()),
-                self.operation_correlation.as_ref(),
+                correlation,
             );
             if let Err(detail) = self
                 .revalidate_target(&plan.target, &operation_host_context)
@@ -860,6 +862,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
             let verify_grant = match self.authorize(
+            authorizer,
+            correlation,
                 &principal,
                 resource,
                 OperationAction::Observe,
@@ -1136,6 +1140,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         }
 
         let rollback_grant = match self.authorize(
+            authorizer,
+            correlation,
             principal,
             resource,
             OperationAction::Rollback,
@@ -1190,7 +1196,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             OperationAction::Rollback,
             Some(target.clone()),
             Some(operation_host_context.clone()),
-            self.operation_correlation.as_ref(),
+            correlation,
         );
         if let Err(error) = handler
             .rollback(resource, before.as_ref(), &rollback_context)
@@ -1212,7 +1218,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             OperationAction::Observe,
             Some(target.clone()),
             Some(operation_host_context.clone()),
-            self.operation_correlation.as_ref(),
+            correlation,
         );
         if let Err(detail) = self
             .revalidate_target(&target, &operation_host_context)
@@ -1226,6 +1232,8 @@ impl<S: StateStore> ReconcileEngine<S> {
             return Ok(());
         }
         let verify_grant = match self.authorize(
+            authorizer,
+            correlation,
             principal,
             resource,
             OperationAction::Observe,
