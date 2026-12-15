@@ -1827,6 +1827,9 @@ dependencies = [
 name = "rusty-host-linux"
 version = "1.2.0"
 dependencies = [
+ "base64",
+ "ipnet",
+ "libc",
  "rusty-runtime",
  "serde",
  "serde_json",
@@ -1838,9 +1841,11 @@ name = "rusty-runtime"
 version = "1.2.0"
 dependencies = [
  "ipnet",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
+ "time",
  "tokio",
 ]
 [[package]]

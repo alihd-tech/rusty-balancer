@@ -2,6 +2,7 @@
 //! This crate deliberately contains no Linux syscalls and no Server OS dependencies.
 
 pub mod engine;
+pub mod eyval;
 pub mod handler;
 pub mod host;
 pub mod lifecycle;
@@ -10,6 +11,13 @@ pub mod store;
 pub mod transaction;
 
 pub use engine::{fingerprint, ReconcileEngine, ReconcileReport};
+pub use eyval::{
+    EyvalAdministrativeScope, EyvalAuthorityContext, EyvalAuthorizationDecision,
+    EyvalCallerContext, EyvalCapabilityReference, EyvalDelegationAction, EyvalDelegationGrant,
+    EyvalDispatchEnvelope, EyvalExecutionAuthorizer, EyvalIdentityReference, EyvalLocalIdentity,
+    EyvalMutationGate, EyvalOperationAttempt, EyvalOperationEnvelope, EyvalResourceReference,
+    EyvalRuntimeReconcileRequest,
+};
 pub use handler::{
     AuthorizationError, AuthorizationGrant, AuthorizationRequest, CapabilityGatedAuthorizer,
     ExecutionAuthorizer, ExecutionPlan, ExecutionPrincipal, HandlerError, HandlerFuture,
@@ -22,18 +30,20 @@ pub use host::{
     TargetIdentity, TargetScope, TargetValidation, TargetValidationState,
 };
 pub use lifecycle::{
-    HandlerAvailability, HandlerAvailabilityState, RecoverySummary, RuntimeBootstrapError,
-    RuntimeLifecycle, RuntimePhase, RuntimeStatus, RuntimeStatusHandle,
+    EyvalReconcileError, HandlerAvailability, HandlerAvailabilityState, RecoverySummary,
+    RuntimeBootstrapError, RuntimeLifecycle, RuntimePhase, RuntimeStatus, RuntimeStatusHandle,
 };
 pub use model::{
-    AddressFamily, DesiredResource, FirewallAction, FirewallPolicySpec, FirewallRule,
-    LoadBalancingAlgorithm, NetworkSpec, ObservedResource, ProcessSandbox, ProcessSpec,
-    ProcessState, ProxyRouteSpec, ResourceId, ResourceKind, ResourceSpec, ResourceSpecType,
-    ResourceValidationError, RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue, RuntimeSnapshot,
-    ServiceSpec, ServiceState, TransportProtocol, TypedDesiredResource,
+    AddressFamily, CgroupSpec, CgroupState, DesiredResource, FilesystemSpec, FilesystemState,
+    FirewallAction, FirewallPolicySpec, FirewallRule, LoadBalancingAlgorithm, NetworkRouteSpec,
+    NetworkSpec, ObservedResource, ProcessSandbox, ProcessSpec, ProcessState, ProxyRouteSpec,
+    ResourceId, ResourceKind, ResourceSpec, ResourceSpecType, ResourceValidationError,
+    RestartPolicy, RuntimeConfigSpec, RuntimeConfigValue, RuntimeSnapshot, ServiceSpec,
+    ServiceState, TransportProtocol, TypedDesiredResource, WorkloadPort, WorkloadRuntime,
+    WorkloadSpec, WorkloadState, WorkloadTransportProtocol,
 };
-pub use store::{FileStateStore, StateStore, StoreError};
+pub use store::{FileStateStore, StateStore, StateStoreLock, StateStoreWriterLock, StoreError};
 pub use transaction::{
-    OperationAction, OperationAuthorization, OperationJournal, OperationPhase, OperationPlanRecord,
-    RuntimeOperation,
+    ConsumedOperationAttempt, OperationAction, OperationAuthorization, OperationCorrelation,
+    OperationJournal, OperationPhase, OperationPlanRecord, RuntimeOperation,
 };

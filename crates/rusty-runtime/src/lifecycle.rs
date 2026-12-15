@@ -1,7 +1,11 @@
 use crate::{
     engine::{ReconcileEngine, ReconcileReport},
+    eyval::{
+        EyvalCallerContext, EyvalExecutionAuthorizer, EyvalLocalIdentity, EyvalMutationGate,
+        EyvalRuntimeReconcileRequest,
+    },
     handler::{
-        CapabilityGatedAuthorizer, ExecutionAuthorizer, ExecutionPrincipal,
+        AuthorizationError, CapabilityGatedAuthorizer, ExecutionAuthorizer, ExecutionPrincipal,
         ResourceHandlerCapabilities, ResourceHandlerRegistry,
     },
     host::{
@@ -9,7 +13,8 @@ use crate::{
         HostExecutionContext, HostIdentity, HostInspector,
     },
     model::{DesiredResource, ResourceKind},
-    store::{StateStore, StoreError},
+    store::{StateStore, StateStoreWriterLock, StoreError},
+    transaction::OperationCorrelation,
 };
 use serde::Serialize;
 use std::{
@@ -201,20 +206,12 @@ impl RuntimeStatusHandle {
         self.update(|status| {
             status.handler_availability =
                 evaluate_handler_availability(&status.handler_capabilities, Some(&snapshot));
-            let handlers_unavailable = status.handler_availability.iter().any(|handler| {
-                matches!(
-                    handler.state,
-                    HandlerAvailabilityState::Unsupported
-                        | HandlerAvailabilityState::Unavailable
-                        | HandlerAvailabilityState::Degraded
-                )
-            });
             if matches!(status.phase, RuntimePhase::Ready | RuntimePhase::Degraded) {
                 let recovery_failed = status
                     .recovery
                     .as_ref()
                     .is_some_and(|recovery| recovery.failed > 0);
-                status.phase = if handlers_unavailable || recovery_failed {
+                status.phase = if recovery_failed {
                     RuntimePhase::Degraded
                 } else {
                     RuntimePhase::Ready
@@ -260,6 +257,7 @@ impl Default for RuntimeStatusHandle {
 
 #[derive(Debug)]
 pub enum RuntimeBootstrapError {
+    StateStoreLock(StoreError),
     HostInspection(std::io::Error),
     HostInspectionTask(String),
     Recovery(StoreError),
@@ -268,6 +266,7 @@ pub enum RuntimeBootstrapError {
 impl fmt::Display for RuntimeBootstrapError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::StateStoreLock(error) => write!(f, "state-store writer lock failed: {error}"),
             Self::HostInspection(error) => write!(f, "host inspection failed: {error}"),
             Self::HostInspectionTask(error) => write!(f, "host inspection task failed: {error}"),
             Self::Recovery(error) => write!(f, "runtime recovery failed: {error}"),
@@ -278,10 +277,41 @@ impl fmt::Display for RuntimeBootstrapError {
 impl std::error::Error for RuntimeBootstrapError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::StateStoreLock(error) => Some(error),
             Self::HostInspection(error) => Some(error),
             Self::Recovery(error) => Some(error),
             Self::HostInspectionTask(_) => None,
         }
+    }
+}
+
+#[derive(Debug)]
+pub enum EyvalReconcileError {
+    Authorization(AuthorizationError),
+    Store(StoreError),
+}
+
+impl fmt::Display for EyvalReconcileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Authorization(error) => write!(f, "Eyval runtime authorization failed: {error}"),
+            Self::Store(error) => write!(f, "Eyval runtime reconciliation failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EyvalReconcileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Authorization(error) => Some(error),
+            Self::Store(error) => Some(error),
+        }
+    }
+}
+
+impl From<AuthorizationError> for EyvalReconcileError {
+    fn from(error: AuthorizationError) -> Self {
+        Self::Authorization(error)
     }
 }
 
@@ -290,6 +320,7 @@ pub struct RuntimeLifecycle<S> {
     status: RuntimeStatusHandle,
     inspector: Arc<dyn HostInspector>,
     capability_gate: HostCapabilityGate,
+    _writer_lock: Option<Box<dyn StateStoreWriterLock>>,
 }
 
 impl<S: StateStore> RuntimeLifecycle<S> {
@@ -308,6 +339,13 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         let handler_capabilities = handlers.capabilities();
         let status = RuntimeStatusHandle::with_handler_capabilities(handler_capabilities);
         status.set_phase(RuntimePhase::InspectingHost);
+        let writer_lock = match store.acquire_writer_lock() {
+            Ok(lock) => lock,
+            Err(error) => {
+                status.mark_failed(error.to_string());
+                return Err(RuntimeBootstrapError::StateStoreLock(error));
+            }
+        };
         let inspector: Arc<dyn HostInspector> = Arc::new(inspector);
         let inspector_for_task = Arc::clone(&inspector);
 
@@ -347,19 +385,7 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         match engine.recover().await {
             Ok(report) => {
                 status.set_recovery(RecoverySummary::from(&report));
-                let handlers_unavailable =
-                    status
-                        .snapshot()
-                        .handler_availability
-                        .iter()
-                        .any(|handler| {
-                            matches!(
-                                handler.state,
-                                HandlerAvailabilityState::Unavailable
-                                    | HandlerAvailabilityState::Degraded
-                            )
-                        });
-                status.set_phase(if report.failed.is_empty() && !handlers_unavailable {
+                status.set_phase(if report.failed.is_empty() {
                     RuntimePhase::Ready
                 } else {
                     RuntimePhase::Degraded
@@ -369,6 +395,7 @@ impl<S: StateStore> RuntimeLifecycle<S> {
                     status,
                     inspector,
                     capability_gate,
+                    _writer_lock: writer_lock,
                 })
             }
             Err(error) => {
@@ -428,29 +455,77 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         match self.engine.reconcile_as(desired, principal).await {
             Ok(report) => {
                 self.status.set_recovery(RecoverySummary::from(&report));
-                let handlers_unavailable =
-                    self.status
-                        .snapshot()
-                        .handler_availability
-                        .iter()
-                        .any(|handler| {
-                            matches!(
-                                handler.state,
-                                HandlerAvailabilityState::Unavailable
-                                    | HandlerAvailabilityState::Degraded
-                            )
-                        });
-                self.status
-                    .set_phase(if report.failed.is_empty() && !handlers_unavailable {
-                        RuntimePhase::Ready
-                    } else {
-                        RuntimePhase::Degraded
-                    });
+                self.status.set_phase(if report.failed.is_empty() {
+                    RuntimePhase::Ready
+                } else {
+                    RuntimePhase::Degraded
+                });
                 Ok(report)
             }
             Err(error) => {
                 self.status.mark_failed(error.to_string());
                 Err(error)
+            }
+        }
+    }
+
+    /// Execute a single protocol-v3 Eyval dispatch. The caller context must be
+    /// derived from authenticated local IPC peer credentials, and local identity
+    /// must come from the API-owned installation identity store. The mutation
+    /// gate defaults to Disabled and must only be advanced after installation
+    /// acceptance.
+    pub async fn reconcile_eyval_v3(
+        &self,
+        request: EyvalRuntimeReconcileRequest,
+        caller: EyvalCallerContext,
+        local_identity: EyvalLocalIdentity,
+        mutation_gate: EyvalMutationGate,
+    ) -> Result<ReconcileReport, EyvalReconcileError> {
+        request.validate_protocol_version()?;
+
+        let idempotency_key = request.operation.idempotency_key.clone().ok_or_else(|| {
+            AuthorizationError::new("Eyval runtime dispatch requires an idempotency key")
+        })?;
+        let correlation = OperationCorrelation::new(
+            request.operation.operation_id.clone(),
+            request.attempt.attempt_id.clone(),
+            idempotency_key,
+        )
+        .map_err(AuthorizationError::new)?;
+        let principal =
+            ExecutionPrincipal::new(request.operation.authority.effective_principal.id.clone())?;
+        let authorizer = EyvalExecutionAuthorizer::new(
+            request.operation,
+            request.attempt,
+            request.dispatch,
+            caller,
+            local_identity,
+            mutation_gate.is_enabled(),
+        )?;
+
+        self.refresh_host_capabilities().await;
+        self.status.set_phase(RuntimePhase::Reconciling);
+        let guarded_authorizer =
+            CapabilityGatedAuthorizer::new(authorizer, self.capability_gate.clone());
+        let desired = [request.desired];
+
+        match self
+            .engine
+            .reconcile_authorized(&desired, principal, &guarded_authorizer, &correlation)
+            .await
+        {
+            Ok(report) => {
+                self.status.set_recovery(RecoverySummary::from(&report));
+                self.status.set_phase(if report.failed.is_empty() {
+                    RuntimePhase::Ready
+                } else {
+                    RuntimePhase::Degraded
+                });
+                Ok(report)
+            }
+            Err(error) => {
+                self.status.mark_failed(error.to_string());
+                Err(EyvalReconcileError::Store(error))
             }
         }
     }
@@ -480,6 +555,7 @@ mod tests {
             ObservedResource, ResourceId, ResourceKind, ResourceSpecType, RuntimeSnapshot,
             ServiceSpec, TypedDesiredResource,
         },
+        store::FileStateStore,
     };
     use std::{
         collections::BTreeMap,
@@ -708,6 +784,56 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_lifecycle_holds_the_file_store_writer_lock_until_drop() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "rusty-runtime-lifecycle-lock-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let store = FileStateStore::new(directory.join("runtime.json")).unwrap();
+
+        let runtime = RuntimeLifecycle::bootstrap(
+            TestInspector,
+            ResourceHandlerRegistry::default(),
+            ReadOnlyAuthorizer,
+            store.clone(),
+        )
+        .await
+        .unwrap();
+
+        let second = RuntimeLifecycle::bootstrap(
+            TestInspector,
+            ResourceHandlerRegistry::default(),
+            ReadOnlyAuthorizer,
+            store.clone(),
+        )
+        .await;
+        assert!(matches!(
+            second,
+            Err(RuntimeBootstrapError::StateStoreLock(
+                StoreError::WriterAlreadyLocked
+            ))
+        ));
+
+        drop(runtime);
+        let third = RuntimeLifecycle::bootstrap(
+            TestInspector,
+            ResourceHandlerRegistry::default(),
+            ReadOnlyAuthorizer,
+            store,
+        )
+        .await
+        .unwrap();
+        drop(third);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[tokio::test]
     async fn bootstraps_host_and_marks_empty_runtime_ready() {
         let runtime = RuntimeLifecycle::bootstrap(
@@ -762,7 +888,7 @@ mod tests {
         runtime.refresh_host_capabilities().await;
 
         let status = runtime.status().snapshot();
-        assert_eq!(status.phase, RuntimePhase::Degraded);
+        assert_eq!(status.phase, RuntimePhase::Ready);
         assert_eq!(
             status.handler_availability[0].state,
             HandlerAvailabilityState::Unavailable

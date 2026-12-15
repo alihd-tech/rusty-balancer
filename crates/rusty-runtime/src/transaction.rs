@@ -32,6 +32,46 @@ pub enum OperationAction {
     Rollback,
 }
 
+/// Correlation supplied by Eyval for one durable operation attempt.
+/// Rusty keeps its own deterministic resource journal key while preserving
+/// these control-plane identities at every authorization/effect boundary.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationCorrelation {
+    pub operation_id: String,
+    pub attempt_id: String,
+    pub idempotency_key: String,
+}
+
+impl OperationCorrelation {
+    pub fn new(
+        operation_id: impl Into<String>,
+        attempt_id: impl Into<String>,
+        idempotency_key: impl Into<String>,
+    ) -> Result<Self, String> {
+        let value = Self {
+            operation_id: operation_id.into(),
+            attempt_id: attempt_id.into(),
+            idempotency_key: idempotency_key.into(),
+        };
+        for (field, identifier) in [
+            ("operation_id", value.operation_id.as_str()),
+            ("attempt_id", value.attempt_id.as_str()),
+            ("idempotency_key", value.idempotency_key.as_str()),
+        ] {
+            if identifier.is_empty()
+                || identifier.len() > 128
+                || !identifier
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+            {
+                return Err(format!("{field} must be 1..=128 safe ASCII characters"));
+            }
+        }
+        Ok(value)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OperationAuthorization {
     pub principal_id: String,
@@ -61,6 +101,12 @@ pub struct OperationPlanRecord {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeOperation {
     pub id: String,
+    /// Eyval's durable logical operation identity; absent for standalone use.
+    #[serde(default)]
+    pub external_operation_id: Option<String>,
+    /// Latest Eyval attempt that was authorized to execute this journal entry.
+    #[serde(default)]
+    pub attempt_id: Option<String>,
     #[serde(default)]
     pub resource_id: Option<ResourceId>,
     #[serde(default)]
@@ -92,6 +138,8 @@ impl RuntimeOperation {
 
         Self {
             id: id.into(),
+            external_operation_id: None,
+            attempt_id: None,
             resource_id: None,
             kind: None,
             revision,
@@ -124,12 +172,37 @@ impl RuntimeOperation {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumedOperationAttempt {
+    pub external_operation_id: String,
+    pub attempt_id: String,
+    pub idempotency_key: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperationJournal {
     pub operations: Vec<RuntimeOperation>,
+    #[serde(default)]
+    pub consumed_attempts: Vec<ConsumedOperationAttempt>,
 }
 
 impl OperationJournal {
+    pub fn has_consumed_attempt(&self, external_operation_id: &str, attempt_id: &str) -> bool {
+        self.consumed_attempts.iter().any(|attempt| {
+            attempt.external_operation_id == external_operation_id
+                && attempt.attempt_id == attempt_id
+        })
+    }
+
+    pub fn record_consumed_attempt(&mut self, attempt: ConsumedOperationAttempt) -> bool {
+        if self.has_consumed_attempt(&attempt.external_operation_id, &attempt.attempt_id) {
+            return false;
+        }
+        self.consumed_attempts.push(attempt);
+        true
+    }
+
     pub fn record(&mut self, operation: RuntimeOperation) {
         if let Some(existing) = self
             .operations
@@ -161,6 +234,13 @@ impl OperationJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operation_correlation_rejects_unbounded_or_unsafe_identifiers() {
+        assert!(OperationCorrelation::new("operation-1", "attempt-1", "idem-1").is_ok());
+        assert!(OperationCorrelation::new("operation with spaces", "attempt-1", "idem-1").is_err());
+        assert!(OperationCorrelation::new("operation-1", "attempt-1", "x".repeat(129)).is_err());
+    }
 
     #[test]
     fn journal_updates_existing_operation_instead_of_duplicating_it() {

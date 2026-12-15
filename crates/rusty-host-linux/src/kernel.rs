@@ -208,6 +208,8 @@ impl LinuxHost {
     /// kernel interfaces are reported as Unknown rather than treated as absent.
     pub fn capability_snapshot(&self, identity: &HostIdentity) -> HostCapabilitySnapshot {
         let mut capabilities = BTreeMap::new();
+        let mut cgroup_v2_available = false;
+        let mut net_admin_state = CapabilityState::Unknown;
         let mut add = |id: &str, state: CapabilityState, source: &str, detail: Option<String>| {
             capabilities.insert(
                 id.to_owned(),
@@ -233,6 +235,7 @@ impl LinuxHost {
                         .and_then(|(_, right)| right.split_whitespace().next())
                         == Some("cgroup2")
                 });
+                cgroup_v2_available = cgroup_v2;
                 add(
                     "host.linux.cgroups.v2",
                     if cgroup_v2 {
@@ -410,6 +413,11 @@ impl LinuxHost {
                     .lines()
                     .find_map(|line| line.strip_prefix("CapEff:"))
                     .and_then(|value| u64::from_str_radix(value.trim(), 16).ok());
+                net_admin_state = match effective {
+                    Some(mask) if mask & (1_u64 << 12) != 0 => CapabilityState::Available,
+                    Some(_) => CapabilityState::Unavailable,
+                    None => CapabilityState::Unknown,
+                };
                 for (id, bit, label) in [
                     (
                         "host.linux.capability.net_admin.effective",
@@ -458,6 +466,167 @@ impl LinuxHost {
                 }
             }
         }
+
+        let ip_binary = ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip"]
+            .iter()
+            .any(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            });
+        add(
+            "host.linux.network.netlink",
+            if ip_binary {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
+            "iproute2 executable metadata",
+            Some(if ip_binary {
+                "iproute2 is executable for typed network reconciliation".into()
+            } else {
+                "iproute2 is not installed or executable".into()
+            }),
+        );
+
+        let net_admin = net_admin_state;
+        let nft_binary = ["/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"]
+            .iter()
+            .any(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            });
+        let nft_kernel = self.sys_root.join("module/nf_tables").exists()
+            || self.proc_root.join("net/netfilter/nf_tables").exists();
+        let nft_state = match (nft_binary, net_admin, nft_kernel) {
+            (false, _, _) | (_, CapabilityState::Unavailable, _) => CapabilityState::Unavailable,
+            (true, CapabilityState::Available, true) => CapabilityState::Available,
+            _ => CapabilityState::Unknown,
+        };
+        add(
+            "host.linux.firewall.nftables",
+            nft_state,
+            "nft executable, nf_tables kernel interface and effective CAP_NET_ADMIN",
+            Some(format!(
+                "nft executable={nft_binary}, nf_tables kernel interface={nft_kernel}, CAP_NET_ADMIN={net_admin:?}"
+            )),
+        );
+
+        let cgroup_root = std::env::var_os("EYVAL_RUSTY_CGROUP_ROOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/sys/fs/cgroup/eyval.slice"));
+        let cgroup_delegated = std::fs::symlink_metadata(&cgroup_root).is_ok_and(|metadata| {
+            metadata.is_dir()
+                && !metadata.file_type().is_symlink()
+                && metadata.uid() == unsafe { libc::geteuid() }
+                && metadata.permissions().mode() & 0o200 != 0
+                && cgroup_root.join("cgroup.controllers").is_file()
+        });
+        add(
+            "host.linux.cgroups.v2.delegated",
+            if cgroup_delegated && cgroup_v2_available {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
+            cgroup_root.to_string_lossy().as_ref(),
+            Some(if cgroup_delegated {
+                "a writable cgroup-v2 subtree is delegated to the runtime user".into()
+            } else {
+                "no writable user-owned cgroup-v2 subtree is configured".into()
+            }),
+        );
+
+        let filesystem_root = std::env::var_os("EYVAL_RUSTY_FILESYSTEM_ROOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/var/lib/eyval/managed"));
+        let filesystem_root_ready =
+            std::fs::symlink_metadata(&filesystem_root).is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && !metadata.file_type().is_symlink()
+                    && metadata.uid() == unsafe { libc::geteuid() }
+                    && metadata.permissions().mode() & 0o077 == 0
+                    && metadata.permissions().mode() & 0o200 != 0
+            });
+        add(
+            "host.linux.filesystem.scoped_root",
+            if filesystem_root_ready {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
+            filesystem_root.to_string_lossy().as_ref(),
+            Some(if filesystem_root_ready {
+                "a private runtime-owned scoped filesystem root is ready".into()
+            } else {
+                "scoped filesystem root must exist, be owned by the runtime user and have mode 0700 or stricter".into()
+            }),
+        );
+
+        let socket_writable = |path: &Path| {
+            use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
+            if !std::fs::symlink_metadata(path)
+                .is_ok_and(|metadata| metadata.file_type().is_socket())
+            {
+                return false;
+            }
+            let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+                return false;
+            };
+            // SAFETY: path is a NUL-terminated CString.
+            unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+        };
+        let docker_socket = Path::new("/var/run/docker.sock");
+        let containerd_socket = Path::new("/run/containerd/containerd.sock");
+        let docker_ready = ["/usr/bin/docker", "/usr/local/bin/docker", "/bin/docker"]
+            .iter()
+            .any(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            })
+            && socket_writable(docker_socket);
+        let containerd_ready = ["/usr/bin/nerdctl", "/usr/local/bin/nerdctl", "/bin/nerdctl"]
+            .iter()
+            .any(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            })
+            && socket_writable(containerd_socket);
+        add(
+            "host.linux.container.docker",
+            if docker_ready {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
+            "Docker executable and local Docker socket metadata",
+            Some(format!("Docker runtime available={docker_ready}")),
+        );
+        add(
+            "host.linux.container.containerd",
+            if containerd_ready {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
+            "nerdctl executable and local containerd socket metadata",
+            Some(format!("containerd runtime available={containerd_ready}")),
+        );
+        add(
+            "host.linux.container.runtime",
+            if docker_ready || containerd_ready {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
+            "Docker/nerdctl executable and local runtime socket metadata",
+            Some(format!(
+                "Docker available={docker_ready}; containerd/nerdctl available={containerd_ready}"
+            )),
+        );
 
         let execution_context_fingerprint = self
             .inspect_execution_context()
@@ -687,6 +856,29 @@ impl HostInspector for LinuxHost {
                     mismatch("target cgroup no longer exists".into())
                 }
                 Err(error) => unknown(format!("could not inspect target cgroup: {error}")),
+            },
+            TargetScope::FilesystemRoot {
+                path,
+                device,
+                inode,
+            } => match std::fs::symlink_metadata(path) {
+                Ok(metadata)
+                    if metadata.is_dir()
+                        && !metadata.file_type().is_symlink()
+                        && metadata.dev() == *device
+                        && metadata.ino() == *inode =>
+                {
+                    TargetValidation::verified(
+                        target,
+                        &current,
+                        "scoped filesystem root path, device and inode identities match",
+                    )
+                }
+                Ok(_) => mismatch("scoped filesystem root identity changed".into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    mismatch("scoped filesystem root no longer exists".into())
+                }
+                Err(error) => unknown(format!("could not inspect scoped filesystem root: {error}")),
             },
             TargetScope::SystemdUnit {
                 unit,

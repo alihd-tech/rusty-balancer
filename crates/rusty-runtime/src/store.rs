@@ -20,6 +20,8 @@ pub enum StoreError {
     Io(io::Error),
     Decode(serde_json::Error),
     InvalidPath,
+    WriterAlreadyLocked,
+    UnsupportedPlatform,
     GenerationExhausted,
     UnsupportedSchemaVersion { found: u32, supported: u32 },
 }
@@ -30,6 +32,8 @@ impl std::fmt::Display for StoreError {
             Self::Io(error) => write!(f, "state store I/O: {error}"),
             Self::Decode(error) => write!(f, "state store decode: {error}"),
             Self::InvalidPath => write!(f, "state path must name a file"),
+            Self::WriterAlreadyLocked => write!(f, "runtime state store already has an active writer"),
+            Self::UnsupportedPlatform => write!(f, "exclusive state-store locking is unsupported on this platform"),
             Self::GenerationExhausted => write!(f, "runtime snapshot generation exhausted"),
             Self::UnsupportedSchemaVersion { found, supported } => write!(
                 f,
@@ -53,7 +57,18 @@ impl From<serde_json::Error> for StoreError {
     }
 }
 
+pub trait StateStoreWriterLock: Send {}
+
+impl StateStoreWriterLock for StateStoreLock {}
+
 pub trait StateStore: Send + Sync {
+    /// Acquire a process-lifetime exclusive writer lease when the backend
+    /// supports one. In-memory and externally serialized stores may use the
+    /// default no-op implementation.
+    fn acquire_writer_lock(&self) -> Result<Option<Box<dyn StateStoreWriterLock>>, StoreError> {
+        Ok(None)
+    }
+
     fn load<'a>(
         &'a self,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a>>;
@@ -62,6 +77,28 @@ pub trait StateStore: Send + Sync {
         &'a self,
         snapshot: &'a RuntimeSnapshot,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<(), StoreError>> + Send + 'a>>;
+}
+
+/// Process-lifetime exclusive writer lease for a file-backed runtime store.
+///
+/// The lock file is intentionally persistent. Kernel advisory locking is
+/// released automatically on process exit or crash, so stale lock files never
+/// need unsafe PID-based cleanup.
+pub struct StateStoreLock {
+    file: std::fs::File,
+}
+
+impl Drop for StateStoreLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the descriptor remains owned by this guard for the call.
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -82,9 +119,60 @@ impl FileStateStore {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Acquire a non-blocking, process-lifetime exclusive writer lease.
+    /// A second runtime process cannot share this state file, even if it has
+    /// its own in-process reconciliation mutex.
+    pub fn acquire_writer_lock(&self) -> Result<StateStoreLock, StoreError> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+            let parent = self
+                .path
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            std::fs::create_dir_all(parent)?;
+            let lock_path = PathBuf::from(format!("{}.lock", self.path.to_string_lossy()));
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true).create(true);
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+            let file = options.open(&lock_path)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file()
+                || metadata.uid() != unsafe { libc::geteuid() }
+                || metadata.permissions().mode() & 0o077 != 0
+            {
+                return Err(StoreError::InvalidPath);
+            }
+
+            // SAFETY: flock operates on the live descriptor owned by file.
+            let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if result != 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    return Err(StoreError::WriterAlreadyLocked);
+                }
+                return Err(StoreError::Io(error));
+            }
+            Ok(StateStoreLock { file })
+        }
+        #[cfg(not(unix))]
+        {
+            Err(StoreError::UnsupportedPlatform)
+        }
+    }
 }
 
 impl StateStore for FileStateStore {
+    fn acquire_writer_lock(&self) -> Result<Option<Box<dyn StateStoreWriterLock>>, StoreError> {
+        Ok(Some(Box::new(FileStateStore::acquire_writer_lock(self)?)))
+    }
+
     fn load<'a>(
         &'a self,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a>>
@@ -326,6 +414,32 @@ mod tests {
         assert_eq!(tokio::fs::read(&path).await.unwrap(), original);
 
         tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writer_lock_is_exclusive_and_released_after_owner_exit() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "rusty-state-writer-lock-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let store = FileStateStore::new(directory.join("runtime.json")).unwrap();
+
+        let first = store.acquire_writer_lock().unwrap();
+        assert!(matches!(
+            store.acquire_writer_lock(),
+            Err(StoreError::WriterAlreadyLocked)
+        ));
+        drop(first);
+
+        let second = store.acquire_writer_lock().unwrap();
+        drop(second);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
