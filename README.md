@@ -29,7 +29,7 @@ The project is organized as a 13-crate Rust workspace. Its networking data plane
 | Operations | Graceful shutdown, structured logs, Prometheus-format metrics, Docker Compose and systemd examples |
 | Host runtime | Versioned recovery, Linux host inspection, target revalidation, and typed systemd, network, nftables, cgroup-v2, scoped-filesystem and container workload providers behind an authorization boundary |
 
-Linux provider scopes, required host capabilities, configuration and rollback guarantees are documented in [docs/host-providers.md](docs/host-providers.md).
+Linux provider scopes, required host capabilities, configuration and rollback guarantees are documented in [docs/host-providers.md](docs/host-providers.md). The protocol-v3 Eyval dispatch contract, fresh-attempt rules, startup recovery behavior and mutation acceptance gate are documented in [docs/eyval-runtime-integration.md](docs/eyval-runtime-integration.md).
 
 ## Architecture
 

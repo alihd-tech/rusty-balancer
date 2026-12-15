@@ -11,6 +11,13 @@ pub mod store;
 pub mod transaction;
 
 pub use engine::{fingerprint, ReconcileEngine, ReconcileReport};
+pub use eyval::{
+    EyvalAdministrativeScope, EyvalAuthorizationDecision, EyvalAuthorityContext,
+    EyvalCallerContext, EyvalCapabilityReference, EyvalDelegationAction,
+    EyvalDelegationGrant, EyvalDispatchEnvelope, EyvalExecutionAuthorizer,
+    EyvalIdentityReference, EyvalLocalIdentity, EyvalMutationGate, EyvalOperationAttempt,
+    EyvalOperationEnvelope, EyvalResourceReference, EyvalRuntimeReconcileRequest,
+};
 pub use handler::{
     AuthorizationError, AuthorizationGrant, AuthorizationRequest, CapabilityGatedAuthorizer,
     ExecutionAuthorizer, ExecutionPlan, ExecutionPrincipal, HandlerError, HandlerFuture,
@@ -23,8 +30,8 @@ pub use host::{
     TargetIdentity, TargetScope, TargetValidation, TargetValidationState,
 };
 pub use lifecycle::{
-    HandlerAvailability, HandlerAvailabilityState, RecoverySummary, RuntimeBootstrapError,
-    RuntimeLifecycle, RuntimePhase, RuntimeStatus, RuntimeStatusHandle,
+    EyvalReconcileError, HandlerAvailability, HandlerAvailabilityState, RecoverySummary,
+    RuntimeBootstrapError, RuntimeLifecycle, RuntimePhase, RuntimeStatus, RuntimeStatusHandle,
 };
 pub use model::{
     AddressFamily, CgroupSpec, CgroupState, DesiredResource, FilesystemSpec, FilesystemState,
