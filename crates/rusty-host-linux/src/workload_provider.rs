@@ -414,6 +414,44 @@ impl TypedResourceHandler for WorkloadHandler {
         }
     }
 
+    fn is_converged(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        observed: Option<&ObservedResource>,
+    ) -> bool {
+        if desired.spec.state == WorkloadState::Absent {
+            return observed.is_none();
+        }
+        let Some(observed) = observed else {
+            return false;
+        };
+        if !observed.healthy
+            || observed.attributes.get("resource_id").and_then(Value::as_str)
+                != Some(desired.id.0.as_str())
+            || observed.attributes.get("name").and_then(Value::as_str)
+                != Some(desired.spec.name.as_str())
+        {
+            return false;
+        }
+        let expected_spec = fingerprint(
+            &serde_json::to_value(Self::config_spec(&desired.spec)).unwrap_or(Value::Null),
+        );
+        if observed.attributes.get("spec_fingerprint").and_then(Value::as_str)
+            != Some(expected_spec.as_str())
+        {
+            return false;
+        }
+        let Some(running) = observed.attributes.get("running").and_then(Value::as_bool) else {
+            return false;
+        };
+        match desired.spec.state {
+            WorkloadState::Present => true,
+            WorkloadState::Running => running,
+            WorkloadState::Stopped => !running,
+            WorkloadState::Absent => false,
+        }
+    }
+
     fn observe<'a>(
         &'a self,
         desired: &'a TypedDesiredResource<Self::Spec>,

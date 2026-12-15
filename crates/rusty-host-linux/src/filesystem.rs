@@ -210,6 +210,22 @@ impl TypedResourceHandler for ScopedFilesystemHandler {
         }
     }
 
+    fn is_converged(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        observed: Option<&ObservedResource>,
+    ) -> bool {
+        match desired.spec.state {
+            FilesystemState::Absent => observed.is_none(),
+            FilesystemState::Present => observed.is_some_and(|observed| {
+                observed.healthy
+                    && observed.attributes.get("path").and_then(Value::as_str)
+                        == Some(desired.spec.path.as_str())
+                    && Self::desired_matches(Some(observed), desired)
+            }),
+        }
+    }
+
     fn observe<'a>(
         &'a self,
         desired: &'a TypedDesiredResource<Self::Spec>,

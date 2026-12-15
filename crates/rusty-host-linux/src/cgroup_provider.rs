@@ -245,6 +245,48 @@ impl TypedResourceHandler for CgroupV2Handler {
         }
     }
 
+    fn is_converged(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        observed: Option<&ObservedResource>,
+    ) -> bool {
+        match desired.spec.state {
+            CgroupState::Absent => observed.is_none(),
+            CgroupState::Present => observed.is_some_and(|observed| {
+                if !observed.healthy
+                    || observed.attributes.get("path").and_then(Value::as_str)
+                        != Some(desired.spec.path.as_str())
+                {
+                    return false;
+                }
+                let fields = [
+                    (
+                        "memory_max",
+                        desired.spec.memory_max_bytes.map(|value| value.to_string()),
+                    ),
+                    (
+                        "cpu_max",
+                        desired
+                            .spec
+                            .cpu_max_quota
+                            .zip(desired.spec.cpu_max_period)
+                            .map(|(quota, period)| format!("{quota} {period}")),
+                    ),
+                    (
+                        "pids_max",
+                        desired.spec.pids_max.map(|value| value.to_string()),
+                    ),
+                ];
+                fields.iter().all(|(key, expected)| {
+                    expected.as_deref().map_or(true, |expected| {
+                        observed.attributes.get(*key).and_then(Value::as_str)
+                            == Some(expected)
+                    })
+                })
+            }),
+        }
+    }
+
     fn observe<'a>(
         &'a self,
         desired: &'a TypedDesiredResource<Self::Spec>,

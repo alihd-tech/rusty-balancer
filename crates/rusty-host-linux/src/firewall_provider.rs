@@ -307,6 +307,29 @@ impl TypedResourceHandler for FirewallPolicyHandler {
         }
     }
 
+    fn is_converged(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        observed: Option<&ObservedResource>,
+    ) -> bool {
+        let Some(observed) = observed else {
+            return false;
+        };
+        let expected_resource = Self::resource_marker(desired);
+        let expected_spec = Self::spec_marker(desired);
+        observed.healthy
+            && observed.attributes.get("table").and_then(Value::as_str)
+                == Some(desired.spec.table.as_str())
+            && observed.attributes.get("chain").and_then(Value::as_str)
+                == Some(desired.spec.chain.as_str())
+            && observed.attributes.get("resource_marker").and_then(Value::as_str)
+                == Some(expected_resource.as_str())
+            && observed.attributes.get("expected_spec").and_then(Value::as_str)
+                == Some(expected_spec.as_str())
+            && observed.attributes.get("managed_spec").and_then(Value::as_str)
+                == Some(expected_spec.as_str())
+    }
+
     fn observe<'a>(
         &'a self,
         desired: &'a TypedDesiredResource<Self::Spec>,

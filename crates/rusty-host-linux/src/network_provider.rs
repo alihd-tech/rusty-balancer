@@ -425,6 +425,44 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
         }
     }
 
+    fn is_converged(
+        &self,
+        desired: &TypedDesiredResource<Self::Spec>,
+        observed: Option<&ObservedResource>,
+    ) -> bool {
+        let Some(observed) = observed else {
+            return false;
+        };
+        if !observed.healthy
+            || observed.attributes.get("interface").and_then(Value::as_str)
+                != Some(desired.spec.interface.as_str())
+        {
+            return false;
+        }
+        let Some(addresses_value) = observed.attributes.get("addresses") else {
+            return false;
+        };
+        let Ok(addresses) = serde_json::from_value::<Vec<String>>(addresses_value.clone()) else {
+            return false;
+        };
+        let Some(routes_value) = observed.attributes.get("routes") else {
+            return false;
+        };
+        let Ok(routes) =
+            serde_json::from_value::<Vec<NetworkRouteSpec>>(routes_value.clone())
+        else {
+            return false;
+        };
+        let mtu = observed
+            .attributes
+            .get("mtu")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok());
+        desired.spec.addresses.iter().all(|address| addresses.contains(address))
+            && desired.spec.routes.iter().all(|route| routes.contains(route))
+            && desired.spec.mtu.map_or(true, |expected| mtu == Some(expected))
+    }
+
     fn observe<'a>(
         &'a self,
         desired: &'a TypedDesiredResource<Self::Spec>,
