@@ -732,8 +732,7 @@ mod tests {
 
     fn desired(digest: &str, state: WorkloadState) -> TypedDesiredResource<WorkloadSpec> {
         TypedDesiredResource {
-            id: ResourceId::new("workload-api").unwrap(),
-            kind: ResourceKind::Workload,
+            id: ResourceId("workload-api".into()),
             revision: 1,
             spec: spec(digest, state),
         }

@@ -843,8 +843,7 @@ mod tests {
 
     fn desired() -> TypedDesiredResource<NetworkSpec> {
         TypedDesiredResource {
-            id: ResourceId::new("network-api").unwrap(),
-            kind: ResourceKind::Network,
+            id: ResourceId("network-api".into()),
             revision: 1,
             spec: NetworkSpec {
                 interface: "eth0".into(),

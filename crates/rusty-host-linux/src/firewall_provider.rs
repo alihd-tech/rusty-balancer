@@ -485,8 +485,7 @@ mod tests {
 
     fn desired() -> TypedDesiredResource<FirewallPolicySpec> {
         TypedDesiredResource {
-            id: ResourceId::new("firewall-api").unwrap(),
-            kind: ResourceKind::FirewallPolicy,
+            id: ResourceId("firewall-api".into()),
             revision: 1,
             spec: FirewallPolicySpec {
                 family: AddressFamily::Ipv4,

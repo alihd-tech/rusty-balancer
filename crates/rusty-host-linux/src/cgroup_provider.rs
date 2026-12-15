@@ -431,8 +431,7 @@ mod tests {
 
     fn desired() -> TypedDesiredResource<CgroupSpec> {
         TypedDesiredResource {
-            id: ResourceId::new("api-cgroup").unwrap(),
-            kind: ResourceKind::Cgroup,
+            id: ResourceId("api-cgroup".into()),
             revision: 1,
             spec: CgroupSpec {
                 path: "worker".into(),

@@ -365,8 +365,7 @@ mod tests {
 
     fn desired(content: &str) -> TypedDesiredResource<FilesystemSpec> {
         TypedDesiredResource {
-            id: ResourceId::new("managed-service-config").unwrap(),
-            kind: ResourceKind::Filesystem,
+            id: ResourceId("managed-service-config".into()),
             revision: 1,
             spec: FilesystemSpec {
                 path: "services/api.conf".into(),
