@@ -35,6 +35,8 @@ pub struct ReconcileReport {
 }
 
 struct RollbackRequest<'a> {
+    authorizer: &'a dyn ExecutionAuthorizer,
+    correlation: Option<&'a OperationCorrelation>,
     handler: &'a dyn crate::handler::ErasedResourceHandler,
     resource: &'a DesiredResource,
     capabilities: &'a ResourceHandlerCapabilities,
@@ -135,8 +137,38 @@ impl<S: StateStore> ReconcileEngine<S> {
     ) -> Result<ReconcileReport, StoreError> {
         let _guard = self.reconcile_lock.lock().await;
         let snapshot = self.store.load().await?;
-        self.reconcile_locked(snapshot, desired, principal, false)
-            .await
+        self.reconcile_locked(
+            snapshot,
+            desired,
+            principal,
+            false,
+            self.authorizer.as_ref(),
+            correlation,
+        )
+        .await
+    }
+
+    /// Execute one control-plane-authorized reconciliation. The authorizer and
+    /// correlation are scoped to this call so a long-lived runtime can validate
+    /// each Eyval attempt independently without mutating shared authorization state.
+    pub async fn reconcile_authorized(
+        &self,
+        desired: &[DesiredResource],
+        principal: ExecutionPrincipal,
+        authorizer: &dyn ExecutionAuthorizer,
+        correlation: &OperationCorrelation,
+    ) -> Result<ReconcileReport, StoreError> {
+        let _guard = self.reconcile_lock.lock().await;
+        let snapshot = self.store.load().await?;
+        self.reconcile_locked(
+            snapshot,
+            desired,
+            principal,
+            false,
+            authorizer,
+            Some(correlation),
+        )
+        .await
     }
 
     /// Re-observe persisted desired state without replaying interrupted side
@@ -146,8 +178,15 @@ impl<S: StateStore> ReconcileEngine<S> {
         let _guard = self.reconcile_lock.lock().await;
         let snapshot = self.store.load().await?;
         let desired = snapshot.desired.values().cloned().collect::<Vec<_>>();
-        self.reconcile_locked(snapshot, &desired, ExecutionPrincipal::system(), true)
-            .await
+        self.reconcile_locked(
+            snapshot,
+            &desired,
+            ExecutionPrincipal::system(),
+            true,
+            self.authorizer.as_ref(),
+            self.operation_correlation.as_ref(),
+        )
+        .await
     }
 
     async fn reconcile_locked(
@@ -156,6 +195,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         desired: &[DesiredResource],
         principal: ExecutionPrincipal,
         recovering: bool,
+        authorizer: &dyn ExecutionAuthorizer,
+        correlation: Option<&OperationCorrelation>,
     ) -> Result<ReconcileReport, StoreError> {
         let mut persisted = snapshot.clone();
         let host_context = self.inspect_host_context().await;
@@ -204,10 +245,18 @@ impl<S: StateStore> ReconcileEngine<S> {
 
             let operation_id = operation_id(resource);
             let previous_operation = snapshot.operations.get(&operation_id).cloned();
-            if let (Some(correlation), Some(previous)) = (
-                self.operation_correlation.as_ref(),
-                previous_operation.as_ref(),
-            ) {
+            if let (Some(correlation), Some(previous)) =
+                (correlation, previous_operation.as_ref())
+            {
+                if previous.external_operation_id.as_deref()
+                    == Some(correlation.operation_id.as_str())
+                    && previous.attempt_id.as_deref()
+                        == Some(correlation.attempt_id.as_str())
+                {
+                    let detail = "Eyval attempt ID has already been consumed for this local operation; submit a fresh attempt".to_owned();
+                    report.failed.push((resource.id.clone(), detail));
+                    continue;
+                }
                 if !previous.phase.is_terminal()
                     && previous.external_operation_id.as_deref()
                         != Some(correlation.operation_id.as_str())
@@ -314,6 +363,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 self.operation_correlation.as_ref(),
             );
             let observe_grant = match self.authorize(
+                authorizer,
+                correlation,
                 &principal,
                 resource,
                 OperationAction::Observe,
@@ -434,6 +485,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                     } else {
                         self.rollback_operation(
                             RollbackRequest {
+                                authorizer,
+                                correlation,
                                 handler,
                                 resource,
                                 capabilities: &capabilities,
@@ -747,6 +800,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
                     RollbackRequest {
+                        authorizer,
+                        correlation,
                         handler,
                         resource,
                         capabilities: &capabilities,
@@ -786,6 +841,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
                     RollbackRequest {
+                        authorizer,
+                        correlation,
                         handler,
                         resource,
                         capabilities: &capabilities,
@@ -817,6 +874,8 @@ impl<S: StateStore> ReconcileEngine<S> {
 
                     self.rollback_operation(
                         RollbackRequest {
+                            authorizer,
+                            correlation,
                             handler,
                             resource,
                             capabilities: &capabilities,
@@ -849,6 +908,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
                     RollbackRequest {
+                        authorizer,
+                        correlation,
                         handler,
                         resource,
                         capabilities: &capabilities,
@@ -892,6 +953,8 @@ impl<S: StateStore> ReconcileEngine<S> {
 
                     self.rollback_operation(
                         RollbackRequest {
+                            authorizer,
+                            correlation,
                             handler,
                             resource,
                             capabilities: &capabilities,
@@ -913,6 +976,8 @@ impl<S: StateStore> ReconcileEngine<S> {
 
                     self.rollback_operation(
                         RollbackRequest {
+                            authorizer,
+                            correlation,
                             handler,
                             resource,
                             capabilities: &capabilities,
@@ -979,6 +1044,8 @@ impl<S: StateStore> ReconcileEngine<S> {
 
     fn authorize(
         &self,
+        authorizer: &dyn ExecutionAuthorizer,
+        correlation: Option<&OperationCorrelation>,
         principal: &ExecutionPrincipal,
         resource: &DesiredResource,
         action: OperationAction,
@@ -986,7 +1053,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         supported_platforms: &[String],
         scope: AuthorizationScope<'_>,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
-        self.authorizer.authorize(&AuthorizationRequest {
+        authorizer.authorize(&AuthorizationRequest {
             operation_id: self
                 .operation_correlation
                 .as_ref()
@@ -1019,6 +1086,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         persisted: &mut RuntimeSnapshot,
     ) -> Result<(), StoreError> {
         let RollbackRequest {
+            authorizer,
+            correlation,
             handler,
             resource,
             capabilities,
@@ -2075,6 +2144,52 @@ mod tests {
             store.snapshot().operations.operations[0].phase,
             OperationPhase::Failed
         );
+    }
+
+    #[tokio::test]
+    async fn authorized_reconciliation_persists_correlation_and_rejects_attempt_replay() {
+        let store = MemoryStore::default();
+        let handler = FakeNetworkHandler::default();
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = test_engine(registry(handler), ReadOnlyAuthorizer, store.clone());
+        let desired = desired_resource();
+        let correlation = OperationCorrelation::new(
+            "eyval-operation-1",
+            "attempt-1",
+            "eyval-idempotency-1",
+        )
+        .unwrap();
+
+        let first = engine
+            .reconcile_authorized(
+                std::slice::from_ref(&desired),
+                ExecutionPrincipal::system(),
+                &AllowAllAuthorizer,
+                &correlation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.applied, 1);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
+
+        let operation = &store.snapshot().operations.operations[0];
+        assert_eq!(operation.external_operation_id.as_deref(), Some("eyval-operation-1"));
+        assert_eq!(operation.attempt_id.as_deref(), Some("attempt-1"));
+        assert_eq!(operation.idempotency_key, "eyval-idempotency-1");
+
+        let replay = engine
+            .reconcile_authorized(
+                std::slice::from_ref(&desired),
+                ExecutionPrincipal::system(),
+                &AllowAllAuthorizer,
+                &correlation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.applied, 0);
+        assert_eq!(replay.failed.len(), 1);
+        assert!(replay.failed[0].1.contains("fresh attempt"));
+        assert_eq!(apply_count.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
