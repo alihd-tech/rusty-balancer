@@ -44,6 +44,6 @@ pub use model::{
 };
 pub use store::{FileStateStore, StateStore, StateStoreLock, StateStoreWriterLock, StoreError};
 pub use transaction::{
-    OperationAction, OperationAuthorization, OperationCorrelation, OperationJournal,
-    OperationPhase, OperationPlanRecord, RuntimeOperation,
+    ConsumedOperationAttempt, OperationAction, OperationAuthorization, OperationCorrelation,
+    OperationJournal, OperationPhase, OperationPlanRecord, RuntimeOperation,
 };
