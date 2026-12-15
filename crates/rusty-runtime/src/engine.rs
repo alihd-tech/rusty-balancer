@@ -1842,7 +1842,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(report.applied, 1);
+        assert_eq!(report.applied, 1, "reconcile report: {report:?}");
         assert!(report.failed.is_empty());
         assert_eq!(apply_count.load(Ordering::Relaxed), 1);
         let snapshot = store.snapshot();
@@ -2262,7 +2262,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(first.applied, 1);
+        assert_eq!(first.applied, 1, "authorized reconcile report: {first:?}");
         assert_eq!(apply_count.load(Ordering::Relaxed), 1);
 
         let operation = &store.snapshot().operations.operations[0];

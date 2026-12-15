@@ -806,6 +806,9 @@ fn validate_relative_path(value: &str, max_len: usize) -> Result<(), String> {
         || path
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
+        || value
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
         || value.contains('\0')
     {
         return Err(
