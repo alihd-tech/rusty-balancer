@@ -139,9 +139,9 @@ impl<S: StateStore> ReconcileEngine<S> {
             .await
     }
 
-    /// Re-observe persisted desired state. An interrupted apply is resumed with
-    /// the same operation identity; a terminal failure is surfaced for an
-    /// explicit operator retry rather than being retried on every process boot.
+    /// Re-observe persisted desired state without replaying interrupted side
+    /// effects. A new, explicitly authorized reconciliation attempt is required
+    /// before an interrupted operation can execute again.
     pub async fn recover(&self) -> Result<ReconcileReport, StoreError> {
         let _guard = self.reconcile_lock.lock().await;
         let snapshot = self.store.load().await?;
@@ -424,6 +424,13 @@ impl<S: StateStore> ReconcileEngine<S> {
                             "previous operation was rolled back; explicit reconciliation is required"
                                 .into(),
                         ));
+                    } else if recovering {
+                        let detail = "interrupted rollback was observed but not replayed; a fresh authorized attempt is required".to_owned();
+                        operation.phase = OperationPhase::Failed;
+                        operation.after = observed.clone();
+                        operation.detail = Some(detail.clone());
+                        snapshot.operations.record(operation);
+                        report.failed.push((resource.id.clone(), detail));
                     } else {
                         self.rollback_operation(
                             RollbackRequest {
@@ -468,6 +475,17 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
 
+            if recovering && pending.is_some() {
+                let mut operation = pending.clone().expect("pending operation was checked");
+                let detail = "interrupted operation was observed but not replayed; a fresh Eyval attempt and current authorization are required".to_owned();
+                operation.phase = OperationPhase::Failed;
+                operation.after = observed.clone();
+                operation.detail = Some(detail.clone());
+                snapshot.operations.record(operation);
+                report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+
             if recovering
                 && previous_operation.as_ref().is_some_and(|operation| {
                     matches!(
@@ -478,6 +496,14 @@ impl<S: StateStore> ReconcileEngine<S> {
             {
                 let detail = "previous execution ended in a terminal failure or rollback; explicit reconciliation is required".to_owned();
                 report.failed.push((resource.id.clone(), detail));
+                continue;
+            }
+
+            if recovering {
+                report.failed.push((
+                    resource.id.clone(),
+                    "startup recovery is observation-only; explicit authorized reconciliation is required".into(),
+                ));
                 continue;
             }
 
@@ -1991,6 +2017,59 @@ mod tests {
         assert_eq!(report.applied, 0);
         assert_eq!(report.failed.len(), 1);
         assert!(report.failed[0].1.contains("target-scoped identity"));
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            store.snapshot().operations.operations[0].phase,
+            OperationPhase::Failed
+        );
+    }
+
+
+    #[tokio::test]
+    async fn recovery_never_replays_a_valid_interrupted_apply_plan() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let before = observed_before(&desired);
+        let handler = FakeNetworkHandler {
+            observed: Arc::new(Mutex::new(Some(before.clone()))),
+            ..FakeNetworkHandler::default()
+        };
+        let plan = handler
+            .plan(&desired.typed::<NetworkSpec>().unwrap(), Some(&before))
+            .unwrap();
+        let apply_count = Arc::clone(&handler.apply_count);
+
+        let mut pending = RuntimeOperation::for_resource(
+            operation_id(&desired),
+            operation_id(&desired),
+            desired.id.clone(),
+            desired.kind,
+            desired.revision,
+            Some(before),
+        );
+        pending.external_operation_id = Some("eyval-operation-1".into());
+        pending.attempt_id = Some("attempt-1".into());
+        pending.rollback_allowed = plan.reversible;
+        pending.phase = OperationPhase::Applying;
+        pending.plan = Some(crate::transaction::OperationPlanRecord {
+            summary: plan.summary,
+            reversible: plan.reversible,
+            required_host_capabilities: plan.required_host_capabilities,
+            target: Some(plan.target),
+            host_context: Some(test_host_context()),
+        });
+
+        let mut snapshot = RuntimeSnapshot::default();
+        snapshot.desired.insert(desired.id.clone(), desired);
+        snapshot.operations.record(pending);
+        store.seed(snapshot).await;
+
+        let engine = test_engine(registry(handler), AllowAllAuthorizer, store.clone());
+        let report = engine.recover().await.unwrap();
+
+        assert_eq!(report.applied, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("fresh Eyval attempt"));
         assert_eq!(apply_count.load(Ordering::Relaxed), 0);
         assert_eq!(
             store.snapshot().operations.operations[0].phase,

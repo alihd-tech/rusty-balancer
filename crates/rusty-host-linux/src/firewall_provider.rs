@@ -111,7 +111,7 @@ impl NftablesBackend for NftablesExecutor {
         }
         Err(HandlerError::new(format!(
             "inspect nftables table: {}",
-            stderr[..stderr.len().min(512)].replace(['\\r', '\\n'], " ")
+            stderr[..stderr.len().min(512)].replace(['\r', '\n'], " ")
         )))
     }
 

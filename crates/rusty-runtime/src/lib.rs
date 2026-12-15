@@ -35,7 +35,7 @@ pub use model::{
     ServiceState, TransportProtocol, TypedDesiredResource, WorkloadPort, WorkloadRuntime,
     WorkloadSpec, WorkloadState, WorkloadTransportProtocol,
 };
-pub use store::{FileStateStore, StateStore, StateStoreLock, StoreError};
+pub use store::{FileStateStore, StateStore, StateStoreLock, StateStoreWriterLock, StoreError};
 pub use transaction::{
     OperationAction, OperationAuthorization, OperationCorrelation, OperationJournal,
     OperationPhase, OperationPlanRecord, RuntimeOperation,

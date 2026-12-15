@@ -57,7 +57,18 @@ impl From<serde_json::Error> for StoreError {
     }
 }
 
+pub trait StateStoreWriterLock: Send {}
+
+impl StateStoreWriterLock for StateStoreLock {}
+
 pub trait StateStore: Send + Sync {
+    /// Acquire a process-lifetime exclusive writer lease when the backend
+    /// supports one. In-memory and externally serialized stores may use the
+    /// default no-op implementation.
+    fn acquire_writer_lock(&self) -> Result<Option<Box<dyn StateStoreWriterLock>>, StoreError> {
+        Ok(None)
+    }
+
     fn load<'a>(
         &'a self,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a>>;
@@ -158,6 +169,10 @@ impl FileStateStore {
 }
 
 impl StateStore for FileStateStore {
+    fn acquire_writer_lock(&self) -> Result<Option<Box<dyn StateStoreWriterLock>>, StoreError> {
+        Ok(Some(Box::new(FileStateStore::acquire_writer_lock(self)?)))
+    }
+
     fn load<'a>(
         &'a self,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<RuntimeSnapshot, StoreError>> + Send + 'a>>

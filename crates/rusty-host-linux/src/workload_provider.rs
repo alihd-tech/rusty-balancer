@@ -287,7 +287,7 @@ impl WorkloadHandler {
             "container_id": snapshot.container_id,
             "resource_id": snapshot.resource_id,
             "spec": snapshot.spec,
-            "spec_fingerprint",
+            "spec_fingerprint": spec_fingerprint,
             "running": snapshot.running,
             "runtime": format!("{:?}", desired.spec.runtime).to_ascii_lowercase()
         });
