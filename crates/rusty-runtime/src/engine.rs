@@ -532,7 +532,24 @@ impl<S: StateStore> ReconcileEngine<S> {
                 .as_ref()
                 .is_some_and(|actual| is_converged(resource, actual))
             {
-                if let Some(mut operation) = previous_operation.clone() {
+                let mut operation = previous_operation.clone().or_else(|| {
+                    correlation.map(|correlation| {
+                        RuntimeOperation::for_resource(
+                            operation_id.clone(),
+                            correlation.idempotency_key.clone(),
+                            resource.id.clone(),
+                            resource.kind,
+                            resource.revision,
+                            observed.clone(),
+                        )
+                    })
+                });
+                if let Some(operation) = operation.as_mut() {
+                    if let Some(correlation) = correlation {
+                        operation.external_operation_id = Some(correlation.operation_id.clone());
+                        operation.attempt_id = Some(correlation.attempt_id.clone());
+                        operation.idempotency_key = correlation.idempotency_key.clone();
+                    }
                     operation.phase = OperationPhase::Committed;
                     operation.after = observed.clone();
                     operation.detail = None;
@@ -542,7 +559,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                         observe_target.as_ref(),
                         observe_host_context.as_ref(),
                     ));
-                    snapshot.operations.record(operation);
+                    snapshot.operations.record(operation.clone());
                 }
                 report.unchanged += 1;
                 continue;
@@ -2094,6 +2111,71 @@ mod tests {
             store.snapshot().operations.operations[0].phase,
             OperationPhase::Failed
         );
+    }
+
+    #[tokio::test]
+    async fn already_converged_eyval_attempt_is_journaled_and_cannot_be_replayed() {
+        let store = MemoryStore::default();
+        let desired = desired_resource();
+        let actual = ObservedResource {
+            id: desired.id.clone(),
+            kind: desired.kind,
+            fingerprint: fingerprint(&desired.spec),
+            healthy: true,
+            attributes: BTreeMap::new(),
+        };
+        let handler = FakeNetworkHandler {
+            observed: Arc::new(Mutex::new(Some(actual))),
+            ..FakeNetworkHandler::default()
+        };
+        let apply_count = Arc::clone(&handler.apply_count);
+        let engine = test_engine(registry(handler), ReadOnlyAuthorizer, store.clone());
+        let correlation = OperationCorrelation::new(
+            "eyval-operation-already-converged",
+            "attempt-already-converged",
+            "eyval-idempotency-already-converged",
+        )
+        .unwrap();
+
+        let first = engine
+            .reconcile_authorized(
+                std::slice::from_ref(&desired),
+                ExecutionPrincipal::system(),
+                &AllowAllAuthorizer,
+                &correlation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.unchanged, 1);
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+
+        let operation = &store.snapshot().operations.operations[0];
+        assert_eq!(
+            operation.external_operation_id.as_deref(),
+            Some("eyval-operation-already-converged")
+        );
+        assert_eq!(
+            operation.attempt_id.as_deref(),
+            Some("attempt-already-converged")
+        );
+        assert_eq!(operation.phase, OperationPhase::Committed);
+
+        let replay_desired = DesiredResource {
+            revision: desired.revision + 1,
+            ..desired
+        };
+        let replay = engine
+            .reconcile_authorized(
+                std::slice::from_ref(&replay_desired),
+                ExecutionPrincipal::system(),
+                &AllowAllAuthorizer,
+                &correlation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.failed.len(), 1);
+        assert!(replay.failed[0].1.contains("fresh attempt"));
+        assert_eq!(apply_count.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
