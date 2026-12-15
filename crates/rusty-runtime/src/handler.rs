@@ -355,7 +355,9 @@ pub trait TypedResourceHandler: Send + Sync + 'static {
         observed.is_some_and(|observed| {
             observed.healthy
                 && observed.fingerprint
-                    == fingerprint(&serde_json::to_value(&desired.spec).unwrap_or(serde_json::Value::Null))
+                    == fingerprint(
+                        &serde_json::to_value(&desired.spec).unwrap_or(serde_json::Value::Null),
+                    )
         })
     }
 
@@ -391,11 +393,7 @@ pub trait TypedResourceHandler: Send + Sync + 'static {
 
 pub(crate) trait ErasedResourceHandler: Send + Sync {
     fn capabilities(&self) -> ResourceHandlerCapabilities;
-    fn is_converged(
-        &self,
-        desired: &DesiredResource,
-        observed: Option<&ObservedResource>,
-    ) -> bool;
+    fn is_converged(&self, desired: &DesiredResource, observed: Option<&ObservedResource>) -> bool;
     fn observe<'a>(
         &'a self,
         desired: &'a DesiredResource,

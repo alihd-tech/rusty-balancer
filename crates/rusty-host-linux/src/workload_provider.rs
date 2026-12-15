@@ -426,7 +426,10 @@ impl TypedResourceHandler for WorkloadHandler {
             return false;
         };
         if !observed.healthy
-            || observed.attributes.get("resource_id").and_then(Value::as_str)
+            || observed
+                .attributes
+                .get("resource_id")
+                .and_then(Value::as_str)
                 != Some(desired.id.0.as_str())
             || observed.attributes.get("name").and_then(Value::as_str)
                 != Some(desired.spec.name.as_str())

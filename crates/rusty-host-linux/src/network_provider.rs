@@ -448,8 +448,7 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
         let Some(routes_value) = observed.attributes.get("routes") else {
             return false;
         };
-        let Ok(routes) =
-            serde_json::from_value::<Vec<NetworkRouteSpec>>(routes_value.clone())
+        let Ok(routes) = serde_json::from_value::<Vec<NetworkRouteSpec>>(routes_value.clone())
         else {
             return false;
         };
