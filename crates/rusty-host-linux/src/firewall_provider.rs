@@ -65,16 +65,16 @@ impl NftablesExecutor {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "eyval-nft-{}-{nonce}.nft",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("eyval-nft-{}-{nonce}.nft", std::process::id()));
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&path)
-            .map_err(|error| HandlerError::new(format!("create private nftables transaction: {error}")))?;
+            .map_err(|error| {
+                HandlerError::new(format!("create private nftables transaction: {error}"))
+            })?;
         let result = file
             .write_all(script.as_bytes())
             .and_then(|_| file.sync_all())
@@ -85,16 +85,18 @@ impl NftablesExecutor {
             return Err(error);
         }
         let path_string = path.to_string_lossy().into_owned();
-        let result = self.run(&["-f", &path_string]).and_then(|(success, _, stderr)| {
-            if success {
-                Ok(())
-            } else {
-                Err(HandlerError::new(format!(
-                    "nftables transaction failed: {}",
-                    stderr[..stderr.len().min(512)].replace(['\r', '\n'], " ")
-                )))
-            }
-        });
+        let result = self
+            .run(&["-f", &path_string])
+            .and_then(|(success, _, stderr)| {
+                if success {
+                    Ok(())
+                } else {
+                    Err(HandlerError::new(format!(
+                        "nftables transaction failed: {}",
+                        stderr[..stderr.len().min(512)].replace(['\r', '\n'], " ")
+                    )))
+                }
+            });
         let _ = std::fs::remove_file(&path);
         result
     }
@@ -181,7 +183,11 @@ impl FirewallPolicyHandler {
             if let Some(destination) = rule.destination {
                 parts.push(format!(
                     "{} daddr {}",
-                    if destination.addr().is_ipv4() { "ip" } else { "ip6" },
+                    if destination.addr().is_ipv4() {
+                        "ip"
+                    } else {
+                        "ip6"
+                    },
                     destination
                 ));
             }
@@ -226,7 +232,11 @@ impl FirewallPolicyHandler {
         let managed_spec = stdout
             .split("eyval-spec:")
             .nth(1)
-            .and_then(|value| value.split(|character: char| !character.is_ascii_hexdigit()).next())
+            .and_then(|value| {
+                value
+                    .split(|character: char| !character.is_ascii_hexdigit())
+                    .next()
+            })
             .unwrap_or_default()
             .to_owned();
         let attribute_value = json!({
@@ -266,7 +276,9 @@ impl FirewallPolicyHandler {
         context: &OperationContext,
     ) -> Result<(), HandlerError> {
         if context.target.as_ref() != Some(&Self::target(desired)) {
-            return Err(HandlerError::new("firewall policy host target changed after planning"));
+            return Err(HandlerError::new(
+                "firewall policy host target changed after planning",
+            ));
         }
         Ok(())
     }
@@ -288,7 +300,10 @@ impl TypedResourceHandler for FirewallPolicyHandler {
             can_apply: true,
             can_rollback: true,
             supported_platforms: vec!["linux".into()],
-            required_host_capabilities: FIREWALL_CAPABILITIES.iter().map(|value| (*value).into()).collect(),
+            required_host_capabilities: FIREWALL_CAPABILITIES
+                .iter()
+                .map(|value| (*value).into())
+                .collect(),
         }
     }
 
@@ -306,19 +321,29 @@ impl TypedResourceHandler for FirewallPolicyHandler {
         before: Option<&ObservedResource>,
     ) -> Result<ExecutionPlan, HandlerError> {
         if let Some(before) = before {
-            if before.id != desired.id || before.kind != ResourceKind::FirewallPolicy || !before.healthy {
-                return Err(HandlerError::new("observed firewall policy identity or health is invalid"));
+            if before.id != desired.id
+                || before.kind != ResourceKind::FirewallPolicy
+                || !before.healthy
+            {
+                return Err(HandlerError::new(
+                    "observed firewall policy identity or health is invalid",
+                ));
             }
             if before.attributes.get("table").and_then(Value::as_str)
                 != Some(desired.spec.table.as_str())
             {
-                return Err(HandlerError::new("observed firewall table does not match desired table"));
+                return Err(HandlerError::new(
+                    "observed firewall table does not match desired table",
+                ));
             }
         }
         Ok(ExecutionPlan {
             summary: format!("reconcile owned nftables table {}", desired.spec.table),
             reversible: true,
-            required_host_capabilities: FIREWALL_CAPABILITIES.iter().map(|value| (*value).into()).collect(),
+            required_host_capabilities: FIREWALL_CAPABILITIES
+                .iter()
+                .map(|value| (*value).into())
+                .collect(),
             target: Self::target(desired),
         })
     }
@@ -340,13 +365,20 @@ impl TypedResourceHandler for FirewallPolicyHandler {
                     "nftables table changed after planning; refusing concurrent mutation",
                 ));
             }
-            self.executor.apply_script(&Self::script(desired, before.is_some()))?;
-            let verified = self.observed(desired)?
+            self.executor
+                .apply_script(&Self::script(desired, before.is_some()))?;
+            let verified = self
+                .observed(desired)?
                 .ok_or_else(|| HandlerError::new("nftables table is missing after apply"))?;
-            if verified.attributes.get("managed_spec").and_then(Value::as_str)
+            if verified
+                .attributes
+                .get("managed_spec")
+                .and_then(Value::as_str)
                 != Some(Self::spec_marker(desired).as_str())
             {
-                return Err(HandlerError::new("nftables table does not contain the expected managed spec marker"));
+                return Err(HandlerError::new(
+                    "nftables table does not contain the expected managed spec marker",
+                ));
             }
             Ok(())
         })
@@ -364,25 +396,41 @@ impl TypedResourceHandler for FirewallPolicyHandler {
             match before {
                 Some(before) => {
                     let Some(current) = current else {
-                        return Err(HandlerError::new("owned nftables table disappeared before rollback"));
+                        return Err(HandlerError::new(
+                            "owned nftables table disappeared before rollback",
+                        ));
                     };
                     if current.fingerprint == before.fingerprint {
                         return Ok(());
                     }
-                    if current.attributes.get("managed_spec").and_then(Value::as_str)
+                    if current
+                        .attributes
+                        .get("managed_spec")
+                        .and_then(Value::as_str)
                         != Some(Self::spec_marker(desired).as_str())
                     {
                         return Err(HandlerError::new(
                             "nftables table changed outside this operation; refusing rollback",
                         ));
                     }
-                    let raw = before.attributes.get("raw_script").and_then(Value::as_str)
-                        .ok_or_else(|| HandlerError::new("captured nftables state has no restore script"))?;
-                    self.executor.apply_script(&format!("delete table inet {}\n{raw}", desired.spec.table))?;
+                    let raw = before
+                        .attributes
+                        .get("raw_script")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            HandlerError::new("captured nftables state has no restore script")
+                        })?;
+                    self.executor.apply_script(&format!(
+                        "delete table inet {}\n{raw}",
+                        desired.spec.table
+                    ))?;
                 }
                 None => {
                     if let Some(current) = current {
-                        if current.attributes.get("managed_spec").and_then(Value::as_str)
+                        if current
+                            .attributes
+                            .get("managed_spec")
+                            .and_then(Value::as_str)
                             != Some(Self::spec_marker(desired).as_str())
                         {
                             return Err(HandlerError::new(
@@ -397,7 +445,6 @@ impl TypedResourceHandler for FirewallPolicyHandler {
         })
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -457,7 +504,10 @@ mod tests {
         }
     }
 
-    fn context(desired: &TypedDesiredResource<FirewallPolicySpec>, target: TargetIdentity) -> OperationContext {
+    fn context(
+        desired: &TypedDesiredResource<FirewallPolicySpec>,
+        target: TargetIdentity,
+    ) -> OperationContext {
         OperationContext {
             operation_id: "firewall-op".into(),
             idempotency_key: "firewall-idem".into(),
@@ -491,10 +541,16 @@ mod tests {
         let plan = handler.plan(&desired, before.as_ref()).unwrap();
         let context = context(&desired, plan.target.clone());
 
-        assert!(handler.apply(&desired, &plan, before.as_ref(), &context).await.is_err());
+        assert!(handler
+            .apply(&desired, &plan, before.as_ref(), &context)
+            .await
+            .is_err());
         assert!(backend.current.lock().unwrap().is_some());
 
-        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        handler
+            .rollback(&desired, before.as_ref(), &context)
+            .await
+            .unwrap();
         assert!(backend.current.lock().unwrap().is_none());
     }
 }

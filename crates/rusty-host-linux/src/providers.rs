@@ -1,10 +1,7 @@
 use crate::{
-    cgroup_provider::CgroupV2Handler,
-    filesystem::ScopedFilesystemHandler,
-    firewall_provider::FirewallPolicyHandler,
-    network_provider::NetworkInterfaceHandler,
-    process::SystemdProcessHandler,
-    systemd::SystemdServiceHandler,
+    cgroup_provider::CgroupV2Handler, filesystem::ScopedFilesystemHandler,
+    firewall_provider::FirewallPolicyHandler, network_provider::NetworkInterfaceHandler,
+    process::SystemdProcessHandler, systemd::SystemdServiceHandler,
     workload_provider::WorkloadHandler,
 };
 use rusty_runtime::{RegistryError, ResourceHandlerRegistry};

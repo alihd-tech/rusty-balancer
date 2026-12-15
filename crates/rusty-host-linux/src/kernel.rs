@@ -469,12 +469,18 @@ impl LinuxHost {
 
         let ip_binary = ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip"]
             .iter()
-            .any(|path| std::fs::metadata(path).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            }));
+            .any(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            });
         add(
             "host.linux.network.netlink",
-            if ip_binary { CapabilityState::Available } else { CapabilityState::Unavailable },
+            if ip_binary {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
             "iproute2 executable metadata",
             Some(if ip_binary {
                 "iproute2 is executable for typed network reconciliation".into()
@@ -486,9 +492,11 @@ impl LinuxHost {
         let net_admin = net_admin_state;
         let nft_binary = ["/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"]
             .iter()
-            .any(|path| std::fs::metadata(path).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            }));
+            .any(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            });
         let nft_kernel = self.sys_root.join("module/nf_tables").exists()
             || self.proc_root.join("net/netfilter/nf_tables").exists();
         let nft_state = match (nft_binary, net_admin, nft_kernel) {
@@ -533,16 +541,21 @@ impl LinuxHost {
         let filesystem_root = std::env::var_os("EYVAL_RUSTY_FILESYSTEM_ROOT")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("/var/lib/eyval/managed"));
-        let filesystem_root_ready = std::fs::symlink_metadata(&filesystem_root).is_ok_and(|metadata| {
-            metadata.is_dir()
-                && !metadata.file_type().is_symlink()
-                && metadata.uid() == unsafe { libc::geteuid() }
-                && metadata.permissions().mode() & 0o077 == 0
-                && metadata.permissions().mode() & 0o200 != 0
-        });
+        let filesystem_root_ready =
+            std::fs::symlink_metadata(&filesystem_root).is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && !metadata.file_type().is_symlink()
+                    && metadata.uid() == unsafe { libc::geteuid() }
+                    && metadata.permissions().mode() & 0o077 == 0
+                    && metadata.permissions().mode() & 0o200 != 0
+            });
         add(
             "host.linux.filesystem.scoped_root",
-            if filesystem_root_ready { CapabilityState::Available } else { CapabilityState::Unavailable },
+            if filesystem_root_ready {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
             filesystem_root.to_string_lossy().as_ref(),
             Some(if filesystem_root_ready {
                 "a private runtime-owned scoped filesystem root is ready".into()
@@ -553,7 +566,9 @@ impl LinuxHost {
 
         let socket_writable = |path: &Path| {
             use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
-            if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket()) {
+            if !std::fs::symlink_metadata(path)
+                .is_ok_and(|metadata| metadata.file_type().is_socket())
+            {
                 return false;
             }
             let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -566,25 +581,37 @@ impl LinuxHost {
         let containerd_socket = Path::new("/run/containerd/containerd.sock");
         let docker_ready = ["/usr/bin/docker", "/usr/local/bin/docker", "/bin/docker"]
             .iter()
-            .any(|path| std::fs::metadata(path).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            }))
+            .any(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            })
             && socket_writable(docker_socket);
         let containerd_ready = ["/usr/bin/nerdctl", "/usr/local/bin/nerdctl", "/bin/nerdctl"]
             .iter()
-            .any(|path| std::fs::metadata(path).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            }))
+            .any(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            })
             && socket_writable(containerd_socket);
         add(
             "host.linux.container.docker",
-            if docker_ready { CapabilityState::Available } else { CapabilityState::Unavailable },
+            if docker_ready {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
             "Docker executable and local Docker socket metadata",
             Some(format!("Docker runtime available={docker_ready}")),
         );
         add(
             "host.linux.container.containerd",
-            if containerd_ready { CapabilityState::Available } else { CapabilityState::Unavailable },
+            if containerd_ready {
+                CapabilityState::Available
+            } else {
+                CapabilityState::Unavailable
+            },
             "nerdctl executable and local containerd socket metadata",
             Some(format!("containerd runtime available={containerd_ready}")),
         );
@@ -596,7 +623,9 @@ impl LinuxHost {
                 CapabilityState::Unavailable
             },
             "Docker/nerdctl executable and local runtime socket metadata",
-            Some(format!("Docker available={docker_ready}; containerd/nerdctl available={containerd_ready}")),
+            Some(format!(
+                "Docker available={docker_ready}; containerd/nerdctl available={containerd_ready}"
+            )),
         );
 
         let execution_context_fingerprint = self

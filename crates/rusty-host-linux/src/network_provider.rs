@@ -1,23 +1,19 @@
 use std::{
-    collections::BTreeMap,
-    ffi::OsString,
-    net::IpAddr,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
+    collections::BTreeMap, ffi::OsString, net::IpAddr, path::PathBuf, sync::Arc, time::Duration,
 };
 
 use ipnet::IpNet;
-use serde_json::{json, Value};
 use rusty_runtime::{
     fingerprint,
     handler::{HandlerError, HandlerFuture, OperationContext},
     host::{TargetIdentity, TargetScope},
     model::{
-        NetworkRouteSpec, NetworkSpec, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource,
+        NetworkRouteSpec, NetworkSpec, ObservedResource, ResourceKind, ResourceSpecType,
+        TypedDesiredResource,
     },
     ExecutionPlan, ResourceHandlerCapabilities, TypedResourceHandler,
 };
+use serde_json::{json, Value};
 
 use crate::command;
 
@@ -116,10 +112,16 @@ impl NetworkInterfaceHandler {
         context
             .host_context
             .as_ref()
-            .and_then(|host| host.namespaces.iter().find(|namespace| namespace.kind == "net"))
+            .and_then(|host| {
+                host.namespaces
+                    .iter()
+                    .find(|namespace| namespace.kind == "net")
+            })
             .map(|namespace| namespace.inode)
             .filter(|inode| *inode > 0)
-            .ok_or_else(|| HandlerError::new("network operation requires captured network namespace identity"))
+            .ok_or_else(|| {
+                HandlerError::new("network operation requires captured network namespace identity")
+            })
     }
 
     fn observed(
@@ -158,7 +160,10 @@ impl NetworkInterfaceHandler {
             .and_then(|value| u32::try_from(value).ok())
             .filter(|value| *value > 0)
             .ok_or_else(|| HandlerError::new("iproute2 omitted a valid interface index"))?;
-        let mtu = link.get("mtu").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok());
+        let mtu = link
+            .get("mtu")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok());
         let addresses = parse_addresses(link)?;
         let route_output = self.executor.run(&[
             "-j".into(),
@@ -204,10 +209,16 @@ impl NetworkInterfaceHandler {
         desired: &TypedDesiredResource<NetworkSpec>,
         before: &ObservedResource,
     ) -> Result<TargetIdentity, HandlerError> {
-        let ifindex = before.attributes.get("ifindex").and_then(Value::as_u64)
+        let ifindex = before
+            .attributes
+            .get("ifindex")
+            .and_then(Value::as_u64)
             .and_then(|value| u32::try_from(value).ok())
             .ok_or_else(|| HandlerError::new("network observation has no interface index"))?;
-        let namespace_inode = before.attributes.get("namespace_inode").and_then(Value::as_u64)
+        let namespace_inode = before
+            .attributes
+            .get("namespace_inode")
+            .and_then(Value::as_u64)
             .ok_or_else(|| HandlerError::new("network observation has no namespace identity"))?;
         Ok(TargetIdentity::new(
             ResourceKind::Network,
@@ -264,16 +275,36 @@ impl NetworkInterfaceHandler {
         observed: &ObservedResource,
         desired: &TypedDesiredResource<NetworkSpec>,
     ) -> bool {
-        let current_addresses = observed.attributes.get("addresses")
-            .and_then(Value::as_array).cloned().unwrap_or_default();
-        let current_routes = observed.attributes.get("routes")
-            .and_then(Value::as_array).cloned().unwrap_or_default();
-        let desired_addresses = desired.spec.addresses.iter()
-            .map(|value| json!(value.to_string())).collect::<Vec<_>>();
-        let desired_routes = desired.spec.routes.iter()
-            .filter_map(|value| serde_json::to_value(value).ok()).collect::<Vec<_>>();
-        desired_addresses.iter().all(|value| current_addresses.contains(value))
-            && desired_routes.iter().all(|value| current_routes.contains(value))
+        let current_addresses = observed
+            .attributes
+            .get("addresses")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let current_routes = observed
+            .attributes
+            .get("routes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let desired_addresses = desired
+            .spec
+            .addresses
+            .iter()
+            .map(|value| json!(value.to_string()))
+            .collect::<Vec<_>>();
+        let desired_routes = desired
+            .spec
+            .routes
+            .iter()
+            .filter_map(|value| serde_json::to_value(value).ok())
+            .collect::<Vec<_>>();
+        desired_addresses
+            .iter()
+            .all(|value| current_addresses.contains(value))
+            && desired_routes
+                .iter()
+                .all(|value| current_routes.contains(value))
             && desired.spec.mtu.is_none_or(|mtu| {
                 observed.attributes.get("mtu").and_then(Value::as_u64) == Some(mtu as u64)
             })
@@ -301,15 +332,22 @@ fn parse_addresses(link: &Value) -> Result<Vec<IpNet>, HandlerError> {
     let mut addresses = Vec::new();
     if let Some(items) = link.get("addr_info").and_then(Value::as_array) {
         for item in items {
-            let local = item.get("local").and_then(Value::as_str)
+            let local = item
+                .get("local")
+                .and_then(Value::as_str)
                 .ok_or_else(|| HandlerError::new("iproute2 address entry omitted local address"))?
                 .parse::<IpAddr>()
                 .map_err(|_| HandlerError::new("iproute2 returned an invalid local address"))?;
-            let prefix = item.get("prefixlen").and_then(Value::as_u64)
+            let prefix = item
+                .get("prefixlen")
+                .and_then(Value::as_u64)
                 .and_then(|value| u8::try_from(value).ok())
                 .ok_or_else(|| HandlerError::new("iproute2 address entry omitted prefix length"))?;
-            addresses.push(IpNet::new(local, prefix)
-                .map_err(|_| HandlerError::new("iproute2 returned an invalid address prefix"))?);
+            addresses.push(
+                IpNet::new(local, prefix).map_err(|_| {
+                    HandlerError::new("iproute2 returned an invalid address prefix")
+                })?,
+            );
         }
     }
     addresses.sort();
@@ -320,30 +358,51 @@ fn parse_addresses(link: &Value) -> Result<Vec<IpNet>, HandlerError> {
 fn parse_routes(value: &Value, addresses: &[IpNet]) -> Result<Vec<NetworkRouteSpec>, HandlerError> {
     let mut routes = Vec::new();
     for item in value.as_array().into_iter().flatten() {
-        let gateway = item.get("gateway").and_then(Value::as_str)
+        let gateway = item
+            .get("gateway")
+            .and_then(Value::as_str)
             .map(|value| value.parse::<IpAddr>())
             .transpose()
             .map_err(|_| HandlerError::new("iproute2 returned an invalid route gateway"))?;
         let destination_text = item.get("dst").and_then(Value::as_str).unwrap_or("default");
         let destination = if destination_text == "default" {
-            let ipv6 = gateway.map(|value| value.is_ipv6())
+            let ipv6 = gateway
+                .map(|value| value.is_ipv6())
                 .or_else(|| addresses.first().map(|value| value.addr().is_ipv6()))
                 .unwrap_or(false);
-            if ipv6 { "::/0" } else { "0.0.0.0/0" }
+            if ipv6 {
+                "::/0"
+            } else {
+                "0.0.0.0/0"
+            }
         } else {
             destination_text
         };
-        let destination = destination.parse::<IpNet>()
+        let destination = destination
+            .parse::<IpNet>()
             .map_err(|_| HandlerError::new("iproute2 returned an invalid route destination"))?;
-        let metric = item.get("metric").and_then(Value::as_u64)
+        let metric = item
+            .get("metric")
+            .and_then(Value::as_u64)
             .and_then(|value| u32::try_from(value).ok());
         let table = item.get("table").and_then(|value| {
-            value.as_u64().and_then(|value| u32::try_from(value).ok())
+            value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
                 .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
         });
-        routes.push(NetworkRouteSpec { destination, gateway, metric, table });
+        routes.push(NetworkRouteSpec {
+            destination,
+            gateway,
+            metric,
+            table,
+        });
     }
-    routes.sort_by(|a, b| a.destination.cmp(&b.destination).then_with(|| a.gateway.cmp(&b.gateway)));
+    routes.sort_by(|a, b| {
+        a.destination
+            .cmp(&b.destination)
+            .then_with(|| a.gateway.cmp(&b.gateway))
+    });
     routes.dedup();
     Ok(routes)
 }
@@ -359,7 +418,10 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
             can_apply: true,
             can_rollback: true,
             supported_platforms: vec!["linux".into()],
-            required_host_capabilities: NETWORK_CAPABILITIES.iter().map(|value| (*value).into()).collect(),
+            required_host_capabilities: NETWORK_CAPABILITIES
+                .iter()
+                .map(|value| (*value).into())
+                .collect(),
         }
     }
 
@@ -376,17 +438,27 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
         desired: &TypedDesiredResource<Self::Spec>,
         before: Option<&ObservedResource>,
     ) -> Result<ExecutionPlan, HandlerError> {
-        let before = before.ok_or_else(|| HandlerError::new(
-            "network interface must already exist; Rusty does not create host interfaces",
-        ))?;
+        let before = before.ok_or_else(|| {
+            HandlerError::new(
+                "network interface must already exist; Rusty does not create host interfaces",
+            )
+        })?;
         if before.id != desired.id || before.kind != ResourceKind::Network || !before.healthy {
-            return Err(HandlerError::new("observed network interface identity or health is invalid"));
+            return Err(HandlerError::new(
+                "observed network interface identity or health is invalid",
+            ));
         }
         let target = Self::target(desired, before)?;
         Ok(ExecutionPlan {
-            summary: format!("reconcile addresses, routes and MTU on {}", desired.spec.interface),
+            summary: format!(
+                "reconcile addresses, routes and MTU on {}",
+                desired.spec.interface
+            ),
             reversible: true,
-            required_host_capabilities: NETWORK_CAPABILITIES.iter().map(|value| (*value).into()).collect(),
+            required_host_capabilities: NETWORK_CAPABILITIES
+                .iter()
+                .map(|value| (*value).into())
+                .collect(),
             target,
         })
     }
@@ -399,28 +471,53 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
         context: &'a OperationContext,
     ) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
-            let before = before.ok_or_else(|| HandlerError::new("network apply requires captured interface state"))?;
+            let before = before.ok_or_else(|| {
+                HandlerError::new("network apply requires captured interface state")
+            })?;
             Self::ensure_target(desired, before, context)?;
-            let current = self.observed(desired, context)?
+            let current = self
+                .observed(desired, context)?
                 .ok_or_else(|| HandlerError::new("network interface disappeared before apply"))?;
             if current.fingerprint != before.fingerprint {
-                return Err(HandlerError::new("network interface changed after planning; refusing concurrent mutation"));
+                return Err(HandlerError::new(
+                    "network interface changed after planning; refusing concurrent mutation",
+                ));
             }
             if let Some(mtu) = desired.spec.mtu {
                 if before.attributes.get("mtu").and_then(Value::as_u64) != Some(mtu as u64) {
-                    self.run(vec!["link".into(), "set".into(), "dev".into(), desired.spec.interface.clone(), "mtu".into(), mtu.to_string()])?;
+                    self.run(vec![
+                        "link".into(),
+                        "set".into(),
+                        "dev".into(),
+                        desired.spec.interface.clone(),
+                        "mtu".into(),
+                        mtu.to_string(),
+                    ])?;
                 }
             }
-            let previous_addresses = before.attributes.get("addresses").and_then(Value::as_array)
-                .ok_or_else(|| HandlerError::new("captured network state has no address inventory"))?;
+            let previous_addresses = before
+                .attributes
+                .get("addresses")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    HandlerError::new("captured network state has no address inventory")
+                })?;
             for address in &desired.spec.addresses {
                 let value = json!(address.to_string());
                 if !previous_addresses.contains(&value) {
-                    self.run(Self::address_args("replace", address, &desired.spec.interface))?;
+                    self.run(Self::address_args(
+                        "replace",
+                        address,
+                        &desired.spec.interface,
+                    ))?;
                 }
             }
-            let previous_routes = before.attributes.get("routes").and_then(Value::as_array)
-                .cloned().unwrap_or_default();
+            let previous_routes = before
+                .attributes
+                .get("routes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             for route in &desired.spec.routes {
                 let value = serde_json::to_value(route)
                     .map_err(|_| HandlerError::new("could not encode desired network route"))?;
@@ -428,10 +525,13 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
                     self.run(Self::route_args("replace", route, &desired.spec.interface))?;
                 }
             }
-            let verified = self.observed(desired, context)?
-                .ok_or_else(|| HandlerError::new("network interface disappeared during verification"))?;
+            let verified = self.observed(desired, context)?.ok_or_else(|| {
+                HandlerError::new("network interface disappeared during verification")
+            })?;
             if !Self::desired_is_satisfied(&verified, desired) {
-                return Err(HandlerError::new("network interface did not converge to the requested addresses, routes and MTU"));
+                return Err(HandlerError::new(
+                    "network interface did not converge to the requested addresses, routes and MTU",
+                ));
             }
             Ok(())
         })
@@ -444,49 +544,94 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
         context: &'a OperationContext,
     ) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
-            let before = before.ok_or_else(|| HandlerError::new("network rollback requires captured interface state"))?;
+            let before = before.ok_or_else(|| {
+                HandlerError::new("network rollback requires captured interface state")
+            })?;
             Self::ensure_target(desired, before, context)?;
-            let current = self.observed(desired, context)?
-                .ok_or_else(|| HandlerError::new("network interface disappeared before rollback"))?;
+            let current = self.observed(desired, context)?.ok_or_else(|| {
+                HandlerError::new("network interface disappeared before rollback")
+            })?;
             if current.fingerprint == before.fingerprint {
                 return Ok(());
             }
-            let current_addresses = current.attributes.get("addresses").and_then(Value::as_array)
+            let current_addresses = current
+                .attributes
+                .get("addresses")
+                .and_then(Value::as_array)
                 .ok_or_else(|| HandlerError::new("current network state has no address inventory"))?
-                .iter().filter_map(Value::as_str).map(str::parse::<IpNet>)
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::parse::<IpNet>)
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| HandlerError::new("current network state contains an invalid address"))?;
-            let before_addresses = before.attributes.get("addresses").and_then(Value::as_array)
-                .ok_or_else(|| HandlerError::new("captured network state has no address inventory"))?
-                .iter().filter_map(Value::as_str).map(str::parse::<IpNet>)
+                .map_err(|_| {
+                    HandlerError::new("current network state contains an invalid address")
+                })?;
+            let before_addresses = before
+                .attributes
+                .get("addresses")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    HandlerError::new("captured network state has no address inventory")
+                })?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::parse::<IpNet>)
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| HandlerError::new("captured network state contains an invalid address"))?;
+                .map_err(|_| {
+                    HandlerError::new("captured network state contains an invalid address")
+                })?;
             let mut allowed_addresses = before_addresses.clone();
             allowed_addresses.extend(desired.spec.addresses.iter().copied());
-            if current_addresses.iter().any(|value| !allowed_addresses.contains(value)) {
-                return Err(HandlerError::new("network addresses changed outside this operation; refusing rollback"));
+            if current_addresses
+                .iter()
+                .any(|value| !allowed_addresses.contains(value))
+            {
+                return Err(HandlerError::new(
+                    "network addresses changed outside this operation; refusing rollback",
+                ));
             }
             for address in &current_addresses {
                 if !before_addresses.contains(address) {
-                    self.run_allow_missing(Self::address_args("del", address, &desired.spec.interface))?;
+                    self.run_allow_missing(Self::address_args(
+                        "del",
+                        address,
+                        &desired.spec.interface,
+                    ))?;
                 }
             }
             for address in &before_addresses {
-                self.run(Self::address_args("replace", address, &desired.spec.interface))?;
+                self.run(Self::address_args(
+                    "replace",
+                    address,
+                    &desired.spec.interface,
+                ))?;
             }
 
-            let current_routes: Vec<NetworkRouteSpec> = current.attributes.get("routes")
-                .cloned().map(serde_json::from_value)
-                .transpose().map_err(|_| HandlerError::new("current network routes are invalid"))?
+            let current_routes: Vec<NetworkRouteSpec> = current
+                .attributes
+                .get("routes")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|_| HandlerError::new("current network routes are invalid"))?
                 .unwrap_or_default();
-            let before_routes: Vec<NetworkRouteSpec> = before.attributes.get("routes")
-                .cloned().map(serde_json::from_value)
-                .transpose().map_err(|_| HandlerError::new("captured network routes are invalid"))?
+            let before_routes: Vec<NetworkRouteSpec> = before
+                .attributes
+                .get("routes")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|_| HandlerError::new("captured network routes are invalid"))?
                 .unwrap_or_default();
             let mut allowed_routes = before_routes.clone();
             allowed_routes.extend(desired.spec.routes.iter().cloned());
-            if current_routes.iter().any(|value| !allowed_routes.contains(value)) {
-                return Err(HandlerError::new("network routes changed outside this operation; refusing rollback"));
+            if current_routes
+                .iter()
+                .any(|value| !allowed_routes.contains(value))
+            {
+                return Err(HandlerError::new(
+                    "network routes changed outside this operation; refusing rollback",
+                ));
             }
             self.restore_routes(&desired.spec.interface, &current_routes, &before_routes)?;
 
@@ -501,19 +646,28 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
             }
             if let Some(mtu) = before_mtu {
                 if current_mtu != Some(mtu) {
-                    self.run(vec!["link".into(), "set".into(), "dev".into(), desired.spec.interface.clone(), "mtu".into(), mtu.to_string()])?;
+                    self.run(vec![
+                        "link".into(),
+                        "set".into(),
+                        "dev".into(),
+                        desired.spec.interface.clone(),
+                        "mtu".into(),
+                        mtu.to_string(),
+                    ])?;
                 }
             }
-            let restored = self.observed(desired, context)?
+            let restored = self
+                .observed(desired, context)?
                 .ok_or_else(|| HandlerError::new("network interface disappeared after rollback"))?;
             if restored.fingerprint != before.fingerprint {
-                return Err(HandlerError::new("network rollback did not restore the captured interface state"));
+                return Err(HandlerError::new(
+                    "network rollback did not restore the captured interface state",
+                ));
             }
             Ok(())
         })
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -577,10 +731,16 @@ mod tests {
             let mut state = self.state.lock().unwrap();
             match args.first().map(String::as_str) {
                 Some("-j") if args.get(1).map(String::as_str) == Some("address") => {
-                    let addr_info = state.addresses.iter().map(|address| json!({
-                        "local": address.addr().to_string(),
-                        "prefixlen": address.prefix_len()
-                    })).collect::<Vec<_>>();
+                    let addr_info = state
+                        .addresses
+                        .iter()
+                        .map(|address| {
+                            json!({
+                                "local": address.addr().to_string(),
+                                "prefixlen": address.prefix_len()
+                            })
+                        })
+                        .collect::<Vec<_>>();
                     Ok(Self::success(json!([{
                         "ifindex": state.ifindex,
                         "ifname": "eth0",
@@ -589,16 +749,24 @@ mod tests {
                     }])))
                 }
                 Some("-j") if args.get(1).map(String::as_str) == Some("route") => {
-                    let routes = state.routes.iter().map(|route| json!({
-                        "dst": route.destination.to_string(),
-                        "gateway": route.gateway.map(|value| value.to_string()),
-                        "metric": route.metric,
-                        "table": route.table
-                    })).collect::<Vec<_>>();
+                    let routes = state
+                        .routes
+                        .iter()
+                        .map(|route| {
+                            json!({
+                                "dst": route.destination.to_string(),
+                                "gateway": route.gateway.map(|value| value.to_string()),
+                                "metric": route.metric,
+                                "table": route.table
+                            })
+                        })
+                        .collect::<Vec<_>>();
                     Ok(Self::success(json!(routes)))
                 }
                 Some("link") if args.get(1).map(String::as_str) == Some("set") => {
-                    let mtu = args.iter().position(|value| value == "mtu")
+                    let mtu = args
+                        .iter()
+                        .position(|value| value == "mtu")
                         .and_then(|index| args.get(index + 1))
                         .and_then(|value| value.parse::<u32>().ok())
                         .ok_or_else(|| HandlerError::new("fake ip command omitted MTU"))?;
@@ -606,7 +774,8 @@ mod tests {
                     Ok(Self::success(json!({})))
                 }
                 Some("address") if args.get(1).map(String::as_str) == Some("replace") => {
-                    let address = args[2].parse::<IpNet>()
+                    let address = args[2]
+                        .parse::<IpNet>()
                         .map_err(|_| HandlerError::new("fake ip command address invalid"))?;
                     if !state.addresses.contains(&address) {
                         state.addresses.push(address);
@@ -614,7 +783,8 @@ mod tests {
                     Ok(Self::success(json!({})))
                 }
                 Some("address") if args.get(1).map(String::as_str) == Some("del") => {
-                    let address = args[2].parse::<IpNet>()
+                    let address = args[2]
+                        .parse::<IpNet>()
                         .map_err(|_| HandlerError::new("fake ip command address invalid"))?;
                     state.addresses.retain(|value| value != &address);
                     Ok(Self::success(json!({})))
@@ -623,31 +793,50 @@ mod tests {
                     if self.fail_route_once.swap(false, Ordering::SeqCst) {
                         return Ok(Self::failure("injected route apply failure"));
                     }
-                    let destination = args[2].parse::<IpNet>()
+                    let destination = args[2]
+                        .parse::<IpNet>()
                         .map_err(|_| HandlerError::new("fake route destination invalid"))?;
-                    let gateway = args.iter().position(|value| value == "via")
+                    let gateway = args
+                        .iter()
+                        .position(|value| value == "via")
                         .and_then(|index| args.get(index + 1))
                         .map(|value| value.parse::<IpAddr>())
                         .transpose()
                         .map_err(|_| HandlerError::new("fake route gateway invalid"))?;
-                    let metric = args.iter().position(|value| value == "metric")
+                    let metric = args
+                        .iter()
+                        .position(|value| value == "metric")
                         .and_then(|index| args.get(index + 1))
                         .and_then(|value| value.parse::<u32>().ok());
-                    let table = args.iter().position(|value| value == "table")
+                    let table = args
+                        .iter()
+                        .position(|value| value == "table")
                         .and_then(|index| args.get(index + 1))
                         .and_then(|value| value.parse::<u32>().ok());
-                    let route = NetworkRouteSpec { destination, gateway, metric, table };
-                    state.routes.retain(|value| value.destination != route.destination);
+                    let route = NetworkRouteSpec {
+                        destination,
+                        gateway,
+                        metric,
+                        table,
+                    };
+                    state
+                        .routes
+                        .retain(|value| value.destination != route.destination);
                     state.routes.push(route);
                     Ok(Self::success(json!({})))
                 }
                 Some("route") if args.get(1).map(String::as_str) == Some("del") => {
-                    let destination = args[2].parse::<IpNet>()
+                    let destination = args[2]
+                        .parse::<IpNet>()
                         .map_err(|_| HandlerError::new("fake route destination invalid"))?;
-                    state.routes.retain(|value| value.destination != destination);
+                    state
+                        .routes
+                        .retain(|value| value.destination != destination);
                     Ok(Self::success(json!({})))
                 }
-                _ => Err(HandlerError::new(format!("unexpected fake ip command: {args:?}"))),
+                _ => Err(HandlerError::new(format!(
+                    "unexpected fake ip command: {args:?}"
+                ))),
             }
         }
     }
@@ -686,7 +875,10 @@ mod tests {
                 platform: "linux".into(),
                 kernel_release: "6.8.0".into(),
                 boot_id: None,
-                namespaces: vec![NamespaceIdentity { kind: "net".into(), inode: 4026531840 }],
+                namespaces: vec![NamespaceIdentity {
+                    kind: "net".into(),
+                    inode: 4026531840,
+                }],
                 cgroup_membership: None,
                 observed_at_unix_ms: 0,
             }),
@@ -701,21 +893,36 @@ mod tests {
         let handler = NetworkInterfaceHandler::new(executor.clone());
         let desired = desired();
         let initial_context = context(&desired, None);
-        let before = handler.observe(&desired, &initial_context).await.unwrap().unwrap();
+        let before = handler
+            .observe(&desired, &initial_context)
+            .await
+            .unwrap()
+            .unwrap();
         let plan = handler.plan(&desired, Some(&before)).unwrap();
         let context = context(&desired, Some(plan.target.clone()));
 
-        assert!(handler.apply(&desired, &plan, Some(&before), &context).await.is_err());
+        assert!(handler
+            .apply(&desired, &plan, Some(&before), &context)
+            .await
+            .is_err());
         {
             let state = executor.state.lock().unwrap();
             assert_eq!(state.mtu, 1400);
-            assert!(state.addresses.contains(&"198.51.100.20/24".parse().unwrap()));
+            assert!(state
+                .addresses
+                .contains(&"198.51.100.20/24".parse().unwrap()));
         }
 
-        handler.rollback(&desired, Some(&before), &context).await.unwrap();
+        handler
+            .rollback(&desired, Some(&before), &context)
+            .await
+            .unwrap();
         let state = executor.state.lock().unwrap();
         assert_eq!(state.mtu, 1500);
-        assert_eq!(state.addresses, vec!["192.0.2.10/24".parse::<IpNet>().unwrap()]);
+        assert_eq!(
+            state.addresses,
+            vec!["192.0.2.10/24".parse::<IpNet>().unwrap()]
+        );
         assert!(state.routes.is_empty());
     }
 }

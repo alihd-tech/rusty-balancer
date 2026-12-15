@@ -1,12 +1,20 @@
-use std::{collections::BTreeMap, io, os::unix::fs::{MetadataExt, PermissionsExt}, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::PathBuf,
+};
 
-use serde_json::{json, Value};
 use rusty_runtime::{
     fingerprint,
     handler::{HandlerError, HandlerFuture, OperationContext},
-    model::{CgroupSpec, CgroupState, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource},
+    model::{
+        CgroupSpec, CgroupState, ObservedResource, ResourceKind, ResourceSpecType,
+        TypedDesiredResource,
+    },
     ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
 };
+use serde_json::{json, Value};
 
 use crate::scoped_fs::ScopedRoot;
 
@@ -19,9 +27,11 @@ pub struct CgroupV2Handler {
 
 impl Default for CgroupV2Handler {
     fn default() -> Self {
-        Self::new(std::env::var_os("EYVAL_RUSTY_CGROUP_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup/eyval.slice")))
+        Self::new(
+            std::env::var_os("EYVAL_RUSTY_CGROUP_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup/eyval.slice")),
+        )
     }
 }
 
@@ -33,10 +43,12 @@ impl CgroupV2Handler {
     fn open_root(&self) -> Result<ScopedRoot, HandlerError> {
         let root = ScopedRoot::open(&self.root)
             .map_err(|error| HandlerError::new(format!("open delegated cgroup root: {error}")))?;
-        let metadata = root
-            .root_metadata()
-            .map_err(|error| HandlerError::new(format!("inspect delegated cgroup root: {error}")))?;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.permissions().mode() & 0o200 == 0 {
+        let metadata = root.root_metadata().map_err(|error| {
+            HandlerError::new(format!("inspect delegated cgroup root: {error}"))
+        })?;
+        if metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.permissions().mode() & 0o200 == 0
+        {
             return Err(HandlerError::new(
                 "delegated cgroup root must be owned by the unprivileged runtime user",
             ));
@@ -51,9 +63,9 @@ impl CgroupV2Handler {
         desired: &TypedDesiredResource<CgroupSpec>,
         root: &ScopedRoot,
     ) -> Result<TargetIdentity, HandlerError> {
-        let metadata = root
-            .root_metadata()
-            .map_err(|error| HandlerError::new(format!("inspect delegated cgroup root: {error}")))?;
+        let metadata = root.root_metadata().map_err(|error| {
+            HandlerError::new(format!("inspect delegated cgroup root: {error}"))
+        })?;
         let path = root.path().to_string_lossy().into_owned();
         Ok(TargetIdentity::new(
             ResourceKind::Cgroup,
@@ -74,10 +86,9 @@ impl CgroupV2Handler {
         root: &ScopedRoot,
     ) -> Result<(), HandlerError> {
         let expected = self.target(desired, root)?;
-        let actual = context
-            .target
-            .as_ref()
-            .ok_or_else(|| HandlerError::new("cgroup operation requires a delegated-root target identity"))?;
+        let actual = context.target.as_ref().ok_or_else(|| {
+            HandlerError::new("cgroup operation requires a delegated-root target identity")
+        })?;
         if actual != &expected {
             return Err(HandlerError::new(
                 "delegated cgroup root identity changed after planning",
@@ -100,7 +111,11 @@ impl CgroupV2Handler {
     ) -> Result<Option<ObservedResource>, HandlerError> {
         let metadata = match root.metadata(&desired.spec.path) {
             Ok(value) if value.is_dir() => value,
-            Ok(_) => return Err(HandlerError::new("cgroup target exists but is not a directory")),
+            Ok(_) => {
+                return Err(HandlerError::new(
+                    "cgroup target exists but is not a directory",
+                ))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(HandlerError::new(format!("inspect cgroup target: {error}"))),
         };
@@ -129,11 +144,13 @@ impl CgroupV2Handler {
 
     fn ensure_parent_exists(root: &ScopedRoot, path: &str) -> Result<(), HandlerError> {
         if let Some((parent, _)) = path.rsplit_once('/') {
-            let metadata = root
-                .metadata(parent)
-                .map_err(|error| HandlerError::new(format!("inspect delegated cgroup parent: {error}")))?;
+            let metadata = root.metadata(parent).map_err(|error| {
+                HandlerError::new(format!("inspect delegated cgroup parent: {error}"))
+            })?;
             if !metadata.is_dir() {
-                return Err(HandlerError::new("delegated cgroup parent is not a directory"));
+                return Err(HandlerError::new(
+                    "delegated cgroup parent is not a directory",
+                ));
             }
         }
         Ok(())
@@ -185,7 +202,9 @@ impl CgroupV2Handler {
             let current_value = current.attributes.get(*key).and_then(Value::as_str);
             let before_value = before.attributes.get(*key).and_then(Value::as_str);
             current_value == before_value
-                || desired_value.as_deref().is_some_and(|value| current_value == Some(value))
+                || desired_value
+                    .as_deref()
+                    .is_some_and(|value| current_value == Some(value))
         })
     }
 
@@ -202,7 +221,9 @@ impl CgroupV2Handler {
         for (file, key) in previous {
             if let Some(value) = before.attributes.get(key).and_then(Value::as_str) {
                 root.write_control(&format!("{}/{file}", desired.spec.path), value.as_bytes())
-                    .map_err(|error| HandlerError::new(format!("restore cgroup {file}: {error}")))?;
+                    .map_err(|error| {
+                        HandlerError::new(format!("restore cgroup {file}: {error}"))
+                    })?;
             }
         }
         Ok(())
@@ -242,12 +263,16 @@ impl TypedResourceHandler for CgroupV2Handler {
     ) -> Result<ExecutionPlan, HandlerError> {
         if let Some(before) = before {
             if before.id != desired.id || before.kind != ResourceKind::Cgroup || !before.healthy {
-                return Err(HandlerError::new("observed cgroup identity or health is invalid"));
+                return Err(HandlerError::new(
+                    "observed cgroup identity or health is invalid",
+                ));
             }
             if before.attributes.get("path").and_then(Value::as_str)
                 != Some(desired.spec.path.as_str())
             {
-                return Err(HandlerError::new("observed cgroup path does not match desired path"));
+                return Err(HandlerError::new(
+                    "observed cgroup path does not match desired path",
+                ));
             }
         }
         let root = self.open_root()?;
@@ -292,9 +317,10 @@ impl TypedResourceHandler for CgroupV2Handler {
                 }
                 CgroupState::Present => {
                     if before.is_none() {
-                        root.create_dir(&desired.spec.path, 0o755).map_err(|error| {
-                            HandlerError::new(format!("create delegated cgroup: {error}"))
-                        })?;
+                        root.create_dir(&desired.spec.path, 0o755)
+                            .map_err(|error| {
+                                HandlerError::new(format!("create delegated cgroup: {error}"))
+                            })?;
                     }
                     Self::write_limit(
                         &root,
@@ -335,7 +361,10 @@ impl TypedResourceHandler for CgroupV2Handler {
             self.ensure_target(desired, context, &root)?;
             let current = Self::observed(desired, &root)?;
             if let Some(before) = before {
-                if current.as_ref().is_some_and(|value| value.fingerprint == before.fingerprint) {
+                if current
+                    .as_ref()
+                    .is_some_and(|value| value.fingerprint == before.fingerprint)
+                {
                     return Ok(());
                 }
                 if !Self::partial_matches(current.as_ref(), desired, before) {
@@ -345,9 +374,12 @@ impl TypedResourceHandler for CgroupV2Handler {
                 }
                 if current.is_none() {
                     Self::ensure_parent_exists(&root, &desired.spec.path)?;
-                    root.create_dir(&desired.spec.path, 0o755).map_err(|error| {
-                        HandlerError::new(format!("restore delegated cgroup directory: {error}"))
-                    })?;
+                    root.create_dir(&desired.spec.path, 0o755)
+                        .map_err(|error| {
+                            HandlerError::new(format!(
+                                "restore delegated cgroup directory: {error}"
+                            ))
+                        })?;
                 }
                 Self::restore_before(&root, desired, before)?;
             } else if current.is_some() {
@@ -361,7 +393,6 @@ impl TypedResourceHandler for CgroupV2Handler {
         })
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -377,7 +408,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "eyval-cgroup-provider-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -411,7 +445,10 @@ mod tests {
         }
     }
 
-    fn context(desired: &TypedDesiredResource<CgroupSpec>, target: TargetIdentity) -> OperationContext {
+    fn context(
+        desired: &TypedDesiredResource<CgroupSpec>,
+        target: TargetIdentity,
+    ) -> OperationContext {
         OperationContext {
             operation_id: "cgroup-op".into(),
             idempotency_key: "cgroup-idem".into(),
@@ -444,15 +481,51 @@ mod tests {
         let plan = handler.plan(&desired, before.as_ref()).unwrap();
         let context = context(&desired, plan.target.clone());
 
-        handler.apply(&desired, &plan, before.as_ref(), &context).await.unwrap();
-        assert_eq!(std::fs::read_to_string(root_path.join("worker/memory.max")).unwrap().trim(), "536870912");
-        assert_eq!(std::fs::read_to_string(root_path.join("worker/cpu.max")).unwrap().trim(), "50000 100000");
-        assert_eq!(std::fs::read_to_string(root_path.join("worker/pids.max")).unwrap().trim(), "64");
+        handler
+            .apply(&desired, &plan, before.as_ref(), &context)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("worker/memory.max"))
+                .unwrap()
+                .trim(),
+            "536870912"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("worker/cpu.max"))
+                .unwrap()
+                .trim(),
+            "50000 100000"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("worker/pids.max"))
+                .unwrap()
+                .trim(),
+            "64"
+        );
 
-        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
-        assert_eq!(std::fs::read_to_string(root_path.join("worker/memory.max")).unwrap().trim(), "max");
-        assert_eq!(std::fs::read_to_string(root_path.join("worker/cpu.max")).unwrap().trim(), "max 100000");
-        assert_eq!(std::fs::read_to_string(root_path.join("worker/pids.max")).unwrap().trim(), "max");
+        handler
+            .rollback(&desired, before.as_ref(), &context)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("worker/memory.max"))
+                .unwrap()
+                .trim(),
+            "max"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("worker/cpu.max"))
+                .unwrap()
+                .trim(),
+            "max 100000"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root_path.join("worker/pids.max"))
+                .unwrap()
+                .trim(),
+            "max"
+        );
         std::fs::remove_dir_all(root_path).unwrap();
     }
 }

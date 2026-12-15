@@ -245,13 +245,11 @@ impl<S: StateStore> ReconcileEngine<S> {
 
             let operation_id = operation_id(resource);
             let previous_operation = snapshot.operations.get(&operation_id).cloned();
-            if let (Some(correlation), Some(previous)) =
-                (correlation, previous_operation.as_ref())
+            if let (Some(correlation), Some(previous)) = (correlation, previous_operation.as_ref())
             {
                 if previous.external_operation_id.as_deref()
                     == Some(correlation.operation_id.as_str())
-                    && previous.attempt_id.as_deref()
-                        == Some(correlation.attempt_id.as_str())
+                    && previous.attempt_id.as_deref() == Some(correlation.attempt_id.as_str())
                 {
                     let detail = "Eyval attempt ID has already been consumed for this local operation; submit a fresh attempt".to_owned();
                     report.failed.push((resource.id.clone(), detail));
@@ -694,8 +692,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 &plan.required_host_capabilities,
             );
             let apply_grant = match self.authorize(
-            authorizer,
-            correlation,
+                authorizer,
+                correlation,
                 &principal,
                 resource,
                 OperationAction::Apply,
@@ -862,8 +860,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
             let verify_grant = match self.authorize(
-            authorizer,
-            correlation,
+                authorizer,
+                correlation,
                 &principal,
                 resource,
                 OperationAction::Observe,
@@ -2092,7 +2090,6 @@ mod tests {
         );
     }
 
-
     #[tokio::test]
     async fn recovery_never_replays_a_valid_interrupted_apply_plan() {
         let store = MemoryStore::default();
@@ -2152,12 +2149,9 @@ mod tests {
         let apply_count = Arc::clone(&handler.apply_count);
         let engine = test_engine(registry(handler), ReadOnlyAuthorizer, store.clone());
         let desired = desired_resource();
-        let correlation = OperationCorrelation::new(
-            "eyval-operation-1",
-            "attempt-1",
-            "eyval-idempotency-1",
-        )
-        .unwrap();
+        let correlation =
+            OperationCorrelation::new("eyval-operation-1", "attempt-1", "eyval-idempotency-1")
+                .unwrap();
 
         let first = engine
             .reconcile_authorized(
@@ -2172,7 +2166,10 @@ mod tests {
         assert_eq!(apply_count.load(Ordering::Relaxed), 1);
 
         let operation = &store.snapshot().operations.operations[0];
-        assert_eq!(operation.external_operation_id.as_deref(), Some("eyval-operation-1"));
+        assert_eq!(
+            operation.external_operation_id.as_deref(),
+            Some("eyval-operation-1")
+        );
         assert_eq!(operation.attempt_id.as_deref(), Some("attempt-1"));
         assert_eq!(operation.idempotency_key, "eyval-idempotency-1");
 

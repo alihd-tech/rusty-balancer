@@ -33,6 +33,8 @@ mod tests {
         assert_eq!(capabilities.len(), expected.len());
         assert!(capabilities.iter().all(|capability| capability.can_observe));
         assert!(capabilities.iter().all(|capability| capability.can_apply));
-        assert!(capabilities.iter().all(|capability| capability.can_rollback));
+        assert!(capabilities
+            .iter()
+            .all(|capability| capability.can_rollback));
     }
 }

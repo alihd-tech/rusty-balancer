@@ -7,9 +7,7 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{
-            ffi::OsStrExt,
-        },
+        unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -106,8 +104,9 @@ impl ScopedRoot {
     }
 
     fn open_relative_unchecked(&self, path: &str, flags: i32, mode: u32) -> io::Result<File> {
-        let c_path = CString::new(path)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "relative path contains NUL"))?;
+        let c_path = CString::new(path).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "relative path contains NUL")
+        })?;
         let how = OpenHow {
             flags: (flags | libc::O_CLOEXEC) as u64,
             mode: mode as u64,
@@ -149,7 +148,11 @@ impl ScopedRoot {
         self.open_relative(path, libc::O_PATH, 0)?.metadata()
     }
 
-    pub(crate) fn read_file(&self, path: &str, max_bytes: usize) -> io::Result<(Vec<u8>, Metadata)> {
+    pub(crate) fn read_file(
+        &self,
+        path: &str,
+        max_bytes: usize,
+    ) -> io::Result<(Vec<u8>, Metadata)> {
         let file = self.open_relative(path, libc::O_RDONLY, 0)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() > max_bytes as u64 {
@@ -188,11 +191,7 @@ impl ScopedRoot {
             libc::openat(
                 parent.as_raw_fd(),
                 temp_name.as_ptr(),
-                libc::O_WRONLY
-                    | libc::O_CREAT
-                    | libc::O_EXCL
-                    | libc::O_CLOEXEC
-                    | libc::O_NOFOLLOW,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW,
                 mode as libc::mode_t,
             )
         };
@@ -239,9 +238,8 @@ impl ScopedRoot {
     pub(crate) fn create_dir(&self, path: &str, mode: u32) -> io::Result<()> {
         let (parent, name) = self.open_parent(path)?;
         // SAFETY: parent is an open directory and name is NUL terminated.
-        let result = unsafe {
-            libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), mode as libc::mode_t)
-        };
+        let result =
+            unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), mode as libc::mode_t) };
         if result != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -287,10 +285,7 @@ impl ScopedRoot {
     pub(crate) fn remove_dir(&self, path: &str) -> io::Result<()> {
         let (parent, name) = self.open_parent(path)?;
         // SAFETY: parent is a live directory descriptor and name is NUL terminated.
-        if unsafe {
-            libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR)
-        } != 0
-        {
+        if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: parent is a live directory descriptor.

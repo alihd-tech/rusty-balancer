@@ -4,8 +4,8 @@
 //! subject to the runtime's caller-supplied authorization policy. No generic
 //! shell or arbitrary command handler is registered.
 
-pub mod cgroups;
 pub mod cgroup_provider;
+pub mod cgroups;
 mod command;
 pub mod filesystem;
 pub mod firewall_provider;
@@ -19,10 +19,10 @@ mod scoped_fs;
 pub mod systemd;
 pub mod workload_provider;
 
-pub use kernel::{HostCapabilities, LinuxHost};
 pub use cgroup_provider::CgroupV2Handler;
 pub use filesystem::ScopedFilesystemHandler;
 pub use firewall_provider::FirewallPolicyHandler;
+pub use kernel::{HostCapabilities, LinuxHost};
 pub use network_provider::NetworkInterfaceHandler;
 pub use providers::registry;
 pub use workload_provider::WorkloadHandler;

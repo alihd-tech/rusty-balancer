@@ -12,11 +12,11 @@ pub mod transaction;
 
 pub use engine::{fingerprint, ReconcileEngine, ReconcileReport};
 pub use eyval::{
-    EyvalAdministrativeScope, EyvalAuthorizationDecision, EyvalAuthorityContext,
-    EyvalCallerContext, EyvalCapabilityReference, EyvalDelegationAction,
-    EyvalDelegationGrant, EyvalDispatchEnvelope, EyvalExecutionAuthorizer,
-    EyvalIdentityReference, EyvalLocalIdentity, EyvalMutationGate, EyvalOperationAttempt,
-    EyvalOperationEnvelope, EyvalResourceReference, EyvalRuntimeReconcileRequest,
+    EyvalAdministrativeScope, EyvalAuthorityContext, EyvalAuthorizationDecision,
+    EyvalCallerContext, EyvalCapabilityReference, EyvalDelegationAction, EyvalDelegationGrant,
+    EyvalDispatchEnvelope, EyvalExecutionAuthorizer, EyvalIdentityReference, EyvalLocalIdentity,
+    EyvalMutationGate, EyvalOperationAttempt, EyvalOperationEnvelope, EyvalResourceReference,
+    EyvalRuntimeReconcileRequest,
 };
 pub use handler::{
     AuthorizationError, AuthorizationGrant, AuthorizationRequest, CapabilityGatedAuthorizer,

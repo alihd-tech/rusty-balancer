@@ -285,7 +285,6 @@ impl std::error::Error for RuntimeBootstrapError {
     }
 }
 
-
 #[derive(Debug)]
 pub enum EyvalReconcileError {
     Authorization(AuthorizationError),
@@ -470,7 +469,6 @@ impl<S: StateStore> RuntimeLifecycle<S> {
         }
     }
 
-
     /// Execute a single protocol-v3 Eyval dispatch. The caller context must be
     /// derived from authenticated local IPC peer credentials, and local identity
     /// must come from the API-owned installation identity store. The mutation
@@ -485,22 +483,17 @@ impl<S: StateStore> RuntimeLifecycle<S> {
     ) -> Result<ReconcileReport, EyvalReconcileError> {
         request.validate_protocol_version()?;
 
-        let idempotency_key = request
-            .operation
-            .idempotency_key
-            .clone()
-            .ok_or_else(|| {
-                AuthorizationError::new("Eyval runtime dispatch requires an idempotency key")
-            })?;
+        let idempotency_key = request.operation.idempotency_key.clone().ok_or_else(|| {
+            AuthorizationError::new("Eyval runtime dispatch requires an idempotency key")
+        })?;
         let correlation = OperationCorrelation::new(
             request.operation.operation_id.clone(),
             request.attempt.attempt_id.clone(),
             idempotency_key,
         )
         .map_err(AuthorizationError::new)?;
-        let principal = ExecutionPrincipal::new(
-            request.operation.authority.effective_principal.id.clone(),
-        )?;
+        let principal =
+            ExecutionPrincipal::new(request.operation.authority.effective_principal.id.clone())?;
         let authorizer = EyvalExecutionAuthorizer::new(
             request.operation,
             request.attempt,
@@ -518,12 +511,7 @@ impl<S: StateStore> RuntimeLifecycle<S> {
 
         match self
             .engine
-            .reconcile_authorized(
-                &desired,
-                principal,
-                &guarded_authorizer,
-                &correlation,
-            )
+            .reconcile_authorized(&desired, principal, &guarded_authorizer, &correlation)
             .await
         {
             Ok(report) => {
@@ -795,7 +783,6 @@ mod tests {
             HandlerAvailabilityState::Unsupported
         );
     }
-
 
     #[cfg(unix)]
     #[tokio::test]

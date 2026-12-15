@@ -149,7 +149,6 @@ pub struct EyvalCallerContext {
     pub session_id: String,
 }
 
-
 /// Strict protocol-v3 request accepted by the Rusty Runtime adapter.
 /// Caller credentials and local installation identity are supplied separately
 /// by the trusted Unix-socket/API adapter, never by this payload.
@@ -291,7 +290,9 @@ impl EyvalExecutionAuthorizer {
             .ok_or_else(|| denied("Eyval operation requires an idempotency key"))?;
         validate_identifier(idempotency_key, "idempotencyKey")?;
         if self.dispatch.idempotency_key.as_deref() != Some(idempotency_key) {
-            return Err(denied("Eyval dispatch idempotency key does not match the operation"));
+            return Err(denied(
+                "Eyval dispatch idempotency key does not match the operation",
+            ));
         }
         if let Some(valid_until) = authority.decision.valid_until.as_deref() {
             timestamp(valid_until)?;
@@ -326,7 +327,9 @@ impl EyvalExecutionAuthorizer {
         }
         if let Some(started_at) = attempt_started_at {
             if started_at < submitted_at || dispatch_created_at > started_at {
-                return Err(denied("Eyval attempt start precedes operation submission or dispatch"));
+                return Err(denied(
+                    "Eyval attempt start precedes operation submission or dispatch",
+                ));
             }
         }
         if let Some(claimed_at) = self.attempt.claimed_at.as_deref() {
@@ -406,17 +409,26 @@ impl EyvalExecutionAuthorizer {
             validate_identifier(&delegation.grant_id, "delegation.grantId")?;
             validate_identity_reference(&delegation.delegator, "delegation.delegator")?;
             validate_identity_reference(&delegation.delegate, "delegation.delegate")?;
-            validate_scope(&delegation.administrative_scope, "delegation.administrativeScope")?;
+            validate_scope(
+                &delegation.administrative_scope,
+                "delegation.administrativeScope",
+            )?;
             for delegated_target in &delegation.targets {
                 validate_identifier(&delegated_target.domain, "delegation.target.domain")?;
                 validate_identifier(&delegated_target.kind, "delegation.target.kind")?;
                 validate_identifier(&delegated_target.id, "delegation.target.id")?;
-                validate_scope(&delegated_target.administrative_scope, "delegation.target.administrativeScope")?;
+                validate_scope(
+                    &delegated_target.administrative_scope,
+                    "delegation.target.administrativeScope",
+                )?;
             }
             for action in &delegation.actions {
                 validate_identifier(&action.domain, "delegation.action.domain")?;
                 validate_identifier(&action.capability_id, "delegation.action.capabilityId")?;
-                validate_identifier(&action.contract_version, "delegation.action.contractVersion")?;
+                validate_identifier(
+                    &action.contract_version,
+                    "delegation.action.contractVersion",
+                )?;
                 validate_identifier(&action.action_id, "delegation.action.actionId")?;
             }
             let issued_at = timestamp(&delegation.issued_at)?;
@@ -575,10 +587,7 @@ fn validate_identity_reference(
     validate_identifier(&value.issuer, &format!("{field}.issuer"))
 }
 
-fn validate_scope(
-    value: &EyvalAdministrativeScope,
-    field: &str,
-) -> Result<(), AuthorizationError> {
+fn validate_scope(value: &EyvalAdministrativeScope, field: &str) -> Result<(), AuthorizationError> {
     validate_identifier(&value.kind, &format!("{field}.kind"))?;
     validate_identifier(&value.namespace, &format!("{field}.namespace"))?;
     validate_identifier(&value.id, &format!("{field}.id"))?;

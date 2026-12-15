@@ -1,18 +1,12 @@
-use std::{
-    collections::BTreeMap,
-    ffi::OsString,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rusty_runtime::{
     fingerprint,
     handler::{HandlerError, HandlerFuture, OperationContext},
     model::{
-        ResourceKind, ResourceSpecType, TypedDesiredResource, WorkloadRuntime, WorkloadSpec,
-        WorkloadState, WorkloadTransportProtocol, ObservedResource,
+        ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource, WorkloadRuntime,
+        WorkloadSpec, WorkloadState, WorkloadTransportProtocol,
     },
     ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
 };
@@ -65,8 +59,9 @@ impl CommandWorkloadAdapter {
     fn run(&self, args: &[String]) -> Result<(bool, String, String), HandlerError> {
         let mut owned = self.prefix.clone();
         owned.extend(args.iter().map(OsString::from));
-        let output = command::run_os(&self.binary, &owned, COMMAND_TIMEOUT, MAX_OUTPUT)
-            .map_err(|error| HandlerError::new(format!("container runtime command failed: {error}")))?;
+        let output = command::run_os(&self.binary, &owned, COMMAND_TIMEOUT, MAX_OUTPUT).map_err(
+            |error| HandlerError::new(format!("container runtime command failed: {error}")),
+        )?;
         Ok((
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -97,14 +92,21 @@ impl CommandWorkloadAdapter {
         let encoded = serde_json::to_vec(&config)
             .map_err(|_| HandlerError::new("could not encode managed workload specification"))?;
         let spec_json = URL_SAFE_NO_PAD.encode(encoded);
-        let spec_hash = fingerprint(&serde_json::to_value(&config).map_err(|_| HandlerError::new("could not fingerprint managed workload spec"))?);
+        let spec_hash = fingerprint(
+            &serde_json::to_value(&config)
+                .map_err(|_| HandlerError::new("could not fingerprint managed workload spec"))?,
+        );
         let _ = resource_id;
         Ok((spec_json, spec_hash))
     }
 
     fn create_args(spec: &WorkloadSpec, resource_id: &str) -> Result<Vec<String>, HandlerError> {
         let (spec_json, spec_hash) = Self::labels(spec, resource_id)?;
-        let image = format!("{}@sha256:{}", spec.image, spec.image_digest.to_ascii_lowercase());
+        let image = format!(
+            "{}@sha256:{}",
+            spec.image,
+            spec.image_digest.to_ascii_lowercase()
+        );
         let mut args = vec![
             "create".into(),
             "--name".into(),
@@ -118,7 +120,11 @@ impl CommandWorkloadAdapter {
             "--label".into(),
             format!("eyval.spec-sha256={spec_hash}"),
             "--network".into(),
-            if spec.ports.is_empty() { "none".into() } else { "bridge".into() },
+            if spec.ports.is_empty() {
+                "none".into()
+            } else {
+                "bridge".into()
+            },
             "--read-only".into(),
             "--cap-drop".into(),
             "ALL".into(),
@@ -156,7 +162,10 @@ impl CommandWorkloadAdapter {
 }
 
 fn find_binary(paths: &[&str]) -> PathBuf {
-    paths.iter().map(PathBuf::from).find(|path| path.is_file())
+    paths
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from(paths[0]))
 }
 
@@ -171,7 +180,8 @@ impl WorkloadAdapter for CommandWorkloadAdapter {
             name.into(),
         ])?;
         if !success {
-            if stderr.contains("No such object") || stderr.contains("no such container")
+            if stderr.contains("No such object")
+                || stderr.contains("no such container")
                 || stderr.contains("not found")
             {
                 return Ok(None);
@@ -183,7 +193,9 @@ impl WorkloadAdapter for CommandWorkloadAdapter {
         }
         let value: Value = serde_json::from_str(stdout.trim())
             .map_err(|_| HandlerError::new("container runtime returned invalid inspect JSON"))?;
-        let labels = value.get("Config").and_then(|value| value.get("Labels"))
+        let labels = value
+            .get("Config")
+            .and_then(|value| value.get("Labels"))
             .and_then(Value::as_object)
             .ok_or_else(|| HandlerError::new("container runtime omitted container labels"))?;
         if labels.get("eyval.managed").and_then(Value::as_str) != Some("true") {
@@ -191,24 +203,46 @@ impl WorkloadAdapter for CommandWorkloadAdapter {
                 "container name is occupied by a workload not managed by Eyval",
             ));
         }
-        let resource_id = labels.get("eyval.resource-id").and_then(Value::as_str)
+        let resource_id = labels
+            .get("eyval.resource-id")
+            .and_then(Value::as_str)
             .ok_or_else(|| HandlerError::new("managed container omitted its resource identity"))?;
-        let encoded = labels.get("eyval.spec-json").and_then(Value::as_str)
-            .ok_or_else(|| HandlerError::new("managed container omitted its reversible spec snapshot"))?;
-        let bytes = URL_SAFE_NO_PAD.decode(encoded)
+        let encoded = labels
+            .get("eyval.spec-json")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                HandlerError::new("managed container omitted its reversible spec snapshot")
+            })?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
             .map_err(|_| HandlerError::new("managed container spec snapshot is invalid"))?;
         let spec: WorkloadSpec = serde_json::from_slice(&bytes)
             .map_err(|_| HandlerError::new("managed container spec snapshot cannot be decoded"))?;
-        let stored_hash = labels.get("eyval.spec-sha256").and_then(Value::as_str)
+        let stored_hash = labels
+            .get("eyval.spec-sha256")
+            .and_then(Value::as_str)
             .ok_or_else(|| HandlerError::new("managed container omitted its spec fingerprint"))?;
-        if spec.state != WorkloadState::Present || stored_hash != fingerprint(&serde_json::to_value(&spec).map_err(|_| HandlerError::new("could not fingerprint stored workload spec"))?) {
-            return Err(HandlerError::new("managed container spec snapshot failed its integrity check"));
+        if spec.state != WorkloadState::Present
+            || stored_hash
+                != fingerprint(
+                    &serde_json::to_value(&spec).map_err(|_| {
+                        HandlerError::new("could not fingerprint stored workload spec")
+                    })?,
+                )
+        {
+            return Err(HandlerError::new(
+                "managed container spec snapshot failed its integrity check",
+            ));
         }
-        let container_id = value.get("Id").and_then(Value::as_str)
+        let container_id = value
+            .get("Id")
+            .and_then(Value::as_str)
             .or_else(|| value.get("ID").and_then(Value::as_str))
             .ok_or_else(|| HandlerError::new("container runtime omitted container ID"))?
             .to_owned();
-        let running = value.get("State").and_then(|value| value.get("Running"))
+        let running = value
+            .get("State")
+            .and_then(|value| value.get("Running"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         Ok(Some(WorkloadSnapshot {
@@ -229,7 +263,10 @@ impl WorkloadAdapter for CommandWorkloadAdapter {
     }
 
     fn stop(&self, name: &str) -> Result<(), HandlerError> {
-        self.require_success(vec!["stop".into(), "--time".into(), "10".into(), name.into()], "stop")
+        self.require_success(
+            vec!["stop".into(), "--time".into(), "10".into(), name.into()],
+            "stop",
+        )
     }
 
     fn remove(&self, name: &str) -> Result<(), HandlerError> {
@@ -253,10 +290,7 @@ impl Default for WorkloadHandler {
 }
 
 impl WorkloadHandler {
-    pub fn new(
-        docker: Arc<dyn WorkloadAdapter>,
-        containerd: Arc<dyn WorkloadAdapter>,
-    ) -> Self {
+    pub fn new(docker: Arc<dyn WorkloadAdapter>, containerd: Arc<dyn WorkloadAdapter>) -> Self {
         Self { docker, containerd }
     }
 
@@ -319,15 +353,15 @@ impl WorkloadHandler {
         &self,
         desired: &TypedDesiredResource<WorkloadSpec>,
     ) -> Result<Option<WorkloadSnapshot>, HandlerError> {
-        self.adapter(desired.spec.runtime).inspect(&desired.spec.name)
+        self.adapter(desired.spec.runtime)
+            .inspect(&desired.spec.name)
     }
 
     fn desired_config_matches(
         current: &WorkloadSnapshot,
         desired: &TypedDesiredResource<WorkloadSpec>,
     ) -> bool {
-        current.resource_id == desired.id.0
-            && current.spec == Self::config_spec(&desired.spec)
+        current.resource_id == desired.id.0 && current.spec == Self::config_spec(&desired.spec)
     }
 
     fn desired_state_matches(
@@ -399,14 +433,23 @@ impl TypedResourceHandler for WorkloadHandler {
     ) -> Result<ExecutionPlan, HandlerError> {
         if let Some(before) = before {
             if before.id != desired.id || before.kind != ResourceKind::Workload || !before.healthy {
-                return Err(HandlerError::new("observed workload identity or health is invalid"));
+                return Err(HandlerError::new(
+                    "observed workload identity or health is invalid",
+                ));
             }
-            if before.attributes.get("name").and_then(Value::as_str) != Some(desired.spec.name.as_str()) {
-                return Err(HandlerError::new("observed workload name does not match desired name"));
+            if before.attributes.get("name").and_then(Value::as_str)
+                != Some(desired.spec.name.as_str())
+            {
+                return Err(HandlerError::new(
+                    "observed workload name does not match desired name",
+                ));
             }
         }
         Ok(ExecutionPlan {
-            summary: format!("reconcile {:?} workload {}", desired.spec.runtime, desired.spec.name),
+            summary: format!(
+                "reconcile {:?} workload {}",
+                desired.spec.runtime, desired.spec.name
+            ),
             reversible: true,
             required_host_capabilities: vec![
                 WORKLOAD_CAPABILITY.into(),
@@ -428,7 +471,9 @@ impl TypedResourceHandler for WorkloadHandler {
     ) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
             if context.target.as_ref() != Some(&Self::target(desired)) {
-                return Err(HandlerError::new("workload host target changed after planning"));
+                return Err(HandlerError::new(
+                    "workload host target changed after planning",
+                ));
             }
             let adapter = self.adapter(desired.spec.runtime);
             let current = adapter.inspect(&desired.spec.name)?;
@@ -436,20 +481,39 @@ impl TypedResourceHandler for WorkloadHandler {
                 (None, None) => true,
                 (Some(snapshot), Some(before)) => {
                     let before_spec: WorkloadSpec = serde_json::from_value(
-                        before.attributes.get("spec").cloned().unwrap_or(Value::Null)
-                    ).map_err(|_| HandlerError::new("captured workload spec snapshot is invalid"))?;
+                        before
+                            .attributes
+                            .get("spec")
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    )
+                    .map_err(|_| HandlerError::new("captured workload spec snapshot is invalid"))?;
                     snapshot.resource_id
-                        == before.attributes.get("resource_id").and_then(Value::as_str).unwrap_or_default()
+                        == before
+                            .attributes
+                            .get("resource_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
                         && snapshot.container_id
-                            == before.attributes.get("container_id").and_then(Value::as_str).unwrap_or_default()
+                            == before
+                                .attributes
+                                .get("container_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
                         && snapshot.spec == before_spec
                         && snapshot.running
-                            == before.attributes.get("running").and_then(Value::as_bool).unwrap_or(false)
+                            == before
+                                .attributes
+                                .get("running")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
                 }
                 _ => false,
             };
             if !matches_before {
-                return Err(HandlerError::new("workload changed after planning; refusing concurrent mutation"));
+                return Err(HandlerError::new(
+                    "workload changed after planning; refusing concurrent mutation",
+                ));
             }
 
             match desired.spec.state {
@@ -466,9 +530,9 @@ impl TypedResourceHandler for WorkloadHandler {
             }
 
             let desired_config = Self::config_spec(&desired.spec);
-            let needs_recreate = current.as_ref().is_some_and(|snapshot| {
-                !Self::desired_config_matches(snapshot, desired)
-            });
+            let needs_recreate = current
+                .as_ref()
+                .is_some_and(|snapshot| !Self::desired_config_matches(snapshot, desired));
             if needs_recreate {
                 adapter.stop(&desired.spec.name)?;
                 adapter.remove(&desired.spec.name)?;
@@ -476,18 +540,26 @@ impl TypedResourceHandler for WorkloadHandler {
             if current.is_none() || needs_recreate {
                 adapter.create(&desired_config, &desired.id.0)?;
             }
-            let after_create = adapter.inspect(&desired.spec.name)?
-                .ok_or_else(|| HandlerError::new("container runtime did not retain the created workload"))?;
+            let after_create = adapter.inspect(&desired.spec.name)?.ok_or_else(|| {
+                HandlerError::new("container runtime did not retain the created workload")
+            })?;
             match desired.spec.state {
-                WorkloadState::Running if !after_create.running => adapter.start(&desired.spec.name)?,
-                WorkloadState::Stopped if after_create.running => adapter.stop(&desired.spec.name)?,
+                WorkloadState::Running if !after_create.running => {
+                    adapter.start(&desired.spec.name)?
+                }
+                WorkloadState::Stopped if after_create.running => {
+                    adapter.stop(&desired.spec.name)?
+                }
                 WorkloadState::Present => {}
                 WorkloadState::Running | WorkloadState::Stopped | WorkloadState::Absent => {}
             }
-            let verified = adapter.inspect(&desired.spec.name)?
+            let verified = adapter
+                .inspect(&desired.spec.name)?
                 .ok_or_else(|| HandlerError::new("workload disappeared during verification"))?;
             if !Self::desired_state_matches(&verified, desired) {
-                return Err(HandlerError::new("container runtime did not converge to the requested workload state"));
+                return Err(HandlerError::new(
+                    "container runtime did not converge to the requested workload state",
+                ));
             }
             Ok(())
         })
@@ -501,20 +573,41 @@ impl TypedResourceHandler for WorkloadHandler {
     ) -> HandlerFuture<'a, ()> {
         Box::pin(async move {
             if context.target.as_ref() != Some(&Self::target(desired)) {
-                return Err(HandlerError::new("workload host target changed before rollback"));
+                return Err(HandlerError::new(
+                    "workload host target changed before rollback",
+                ));
             }
             let adapter = self.adapter(desired.spec.runtime);
             let current = adapter.inspect(&desired.spec.name)?;
             match before {
                 Some(before) => {
                     let previous_spec: WorkloadSpec = serde_json::from_value(
-                        before.attributes.get("spec").cloned().unwrap_or(Value::Null)
-                    ).map_err(|_| HandlerError::new("captured workload spec snapshot is invalid"))?;
+                        before
+                            .attributes
+                            .get("spec")
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    )
+                    .map_err(|_| HandlerError::new("captured workload spec snapshot is invalid"))?;
                     let previous = WorkloadSnapshot {
-                        container_id: before.attributes.get("container_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                        resource_id: before.attributes.get("resource_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        container_id: before
+                            .attributes
+                            .get("container_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        resource_id: before
+                            .attributes
+                            .get("resource_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
                         spec: previous_spec,
-                        running: before.attributes.get("running").and_then(Value::as_bool).unwrap_or(false),
+                        running: before
+                            .attributes
+                            .get("running")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     };
                     if current.as_ref().is_some_and(|value| {
                         value.resource_id == previous.resource_id
@@ -532,12 +625,19 @@ impl TypedResourceHandler for WorkloadHandler {
                             "workload name or spec changed outside this operation; refusing rollback",
                         ));
                     }
-                    self.restore_snapshot(desired.spec.runtime, &desired.spec.name, &desired.id.0, &previous)?;
+                    self.restore_snapshot(
+                        desired.spec.runtime,
+                        &desired.spec.name,
+                        &desired.id.0,
+                        &previous,
+                    )?;
                 }
                 None => {
                     if let Some(current) = current {
                         if !Self::desired_config_matches(&current, desired) {
-                            return Err(HandlerError::new("new workload changed outside this operation; refusing rollback"));
+                            return Err(HandlerError::new(
+                                "new workload changed outside this operation; refusing rollback",
+                            ));
                         }
                         if current.running {
                             adapter.stop(&desired.spec.name)?;
@@ -551,7 +651,6 @@ impl TypedResourceHandler for WorkloadHandler {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,7 +659,10 @@ mod tests {
         model::{ResourceId, WorkloadPort, WorkloadTransportProtocol},
         transaction::OperationAction,
     };
-    use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
 
     #[derive(Default)]
     struct FakeWorkloadAdapter {
@@ -637,7 +739,10 @@ mod tests {
         }
     }
 
-    fn context(desired: &TypedDesiredResource<WorkloadSpec>, target: TargetIdentity) -> OperationContext {
+    fn context(
+        desired: &TypedDesiredResource<WorkloadSpec>,
+        target: TargetIdentity,
+    ) -> OperationContext {
         OperationContext {
             operation_id: "workload-op".into(),
             idempotency_key: "workload-idem".into(),
@@ -674,9 +779,15 @@ mod tests {
         let plan = handler.plan(&desired, before.as_ref()).unwrap();
         let context = context(&desired, plan.target.clone());
 
-        assert!(handler.apply(&desired, &plan, before.as_ref(), &context).await.is_err());
+        assert!(handler
+            .apply(&desired, &plan, before.as_ref(), &context)
+            .await
+            .is_err());
         assert!(adapter.current.lock().unwrap().is_some());
-        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        handler
+            .rollback(&desired, before.as_ref(), &context)
+            .await
+            .unwrap();
         assert!(adapter.current.lock().unwrap().is_none());
     }
 
@@ -711,8 +822,14 @@ mod tests {
         let context = context(&desired, plan.target.clone());
         adapter.fail_start_once.store(true, Ordering::SeqCst);
 
-        assert!(handler.apply(&desired, &plan, before.as_ref(), &context).await.is_err());
-        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        assert!(handler
+            .apply(&desired, &plan, before.as_ref(), &context)
+            .await
+            .is_err());
+        handler
+            .rollback(&desired, before.as_ref(), &context)
+            .await
+            .unwrap();
 
         let restored = adapter.current.lock().unwrap().clone().unwrap();
         assert_eq!(restored.spec.image_digest, old_spec.image_digest);

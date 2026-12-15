@@ -1,17 +1,15 @@
-use std::{
-    collections::BTreeMap,
-    io,
-    os::unix::fs::MetadataExt,
-    path::PathBuf,
-};
+use std::{collections::BTreeMap, io, os::unix::fs::MetadataExt, path::PathBuf};
 
-use serde_json::{json, Value};
 use rusty_runtime::{
     fingerprint,
     handler::{HandlerError, HandlerFuture, OperationContext},
-    model::{FilesystemSpec, FilesystemState, ObservedResource, ResourceKind, ResourceSpecType, TypedDesiredResource},
+    model::{
+        FilesystemSpec, FilesystemState, ObservedResource, ResourceKind, ResourceSpecType,
+        TypedDesiredResource,
+    },
     ExecutionPlan, ResourceHandlerCapabilities, TargetIdentity, TargetScope, TypedResourceHandler,
 };
+use serde_json::{json, Value};
 
 use crate::scoped_fs::ScopedRoot;
 
@@ -25,9 +23,11 @@ pub struct ScopedFilesystemHandler {
 
 impl Default for ScopedFilesystemHandler {
     fn default() -> Self {
-        Self::new(std::env::var_os("EYVAL_RUSTY_FILESYSTEM_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/var/lib/eyval/managed")))
+        Self::new(
+            std::env::var_os("EYVAL_RUSTY_FILESYSTEM_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/var/lib/eyval/managed")),
+        )
     }
 }
 
@@ -39,9 +39,9 @@ impl ScopedFilesystemHandler {
     fn open_root(&self) -> Result<ScopedRoot, HandlerError> {
         let root = ScopedRoot::open(&self.root)
             .map_err(|error| HandlerError::new(format!("open scoped filesystem root: {error}")))?;
-        let metadata = root
-            .root_metadata()
-            .map_err(|error| HandlerError::new(format!("inspect scoped filesystem root: {error}")))?;
+        let metadata = root.root_metadata().map_err(|error| {
+            HandlerError::new(format!("inspect scoped filesystem root: {error}"))
+        })?;
         if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
             return Err(HandlerError::new(
                 "scoped filesystem root must be owned by the runtime user and have no group/other permissions",
@@ -55,9 +55,9 @@ impl ScopedFilesystemHandler {
         desired: &TypedDesiredResource<FilesystemSpec>,
         root: &ScopedRoot,
     ) -> Result<TargetIdentity, HandlerError> {
-        let metadata = root
-            .root_metadata()
-            .map_err(|error| HandlerError::new(format!("inspect scoped filesystem root: {error}")))?;
+        let metadata = root.root_metadata().map_err(|error| {
+            HandlerError::new(format!("inspect scoped filesystem root: {error}"))
+        })?;
         let path = root.path().to_string_lossy().into_owned();
         Ok(TargetIdentity::new(
             ResourceKind::Filesystem,
@@ -78,10 +78,9 @@ impl ScopedFilesystemHandler {
         root: &ScopedRoot,
     ) -> Result<(), HandlerError> {
         let expected = self.target(desired, root)?;
-        let actual = context
-            .target
-            .as_ref()
-            .ok_or_else(|| HandlerError::new("filesystem operation requires a scoped-root target identity"))?;
+        let actual = context.target.as_ref().ok_or_else(|| {
+            HandlerError::new("filesystem operation requires a scoped-root target identity")
+        })?;
         if actual != &expected {
             return Err(HandlerError::new(
                 "filesystem target no longer matches the configured scoped root identity",
@@ -137,7 +136,11 @@ impl ScopedFilesystemHandler {
             current.push_str(segment);
             match root.metadata(&current) {
                 Ok(metadata) if metadata.is_dir() => {}
-                Ok(_) => return Err(HandlerError::new("filesystem parent component is not a directory")),
+                Ok(_) => {
+                    return Err(HandlerError::new(
+                        "filesystem parent component is not a directory",
+                    ))
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     root.create_dir(&current, 0o700).map_err(|error| {
                         HandlerError::new(format!("create scoped filesystem parent: {error}"))
@@ -186,7 +189,9 @@ impl ScopedFilesystemHandler {
             as u32;
         Self::ensure_parent_directories(root, &desired.spec.path)?;
         root.write_atomic(&desired.spec.path, content.as_bytes(), mode)
-            .map_err(|error| HandlerError::new(format!("restore scoped filesystem resource: {error}")))
+            .map_err(|error| {
+                HandlerError::new(format!("restore scoped filesystem resource: {error}"))
+            })
     }
 }
 
@@ -222,13 +227,18 @@ impl TypedResourceHandler for ScopedFilesystemHandler {
         before: Option<&ObservedResource>,
     ) -> Result<ExecutionPlan, HandlerError> {
         if let Some(before) = before {
-            if before.id != desired.id || before.kind != ResourceKind::Filesystem || !before.healthy {
-                return Err(HandlerError::new("observed filesystem resource identity or health is invalid"));
+            if before.id != desired.id || before.kind != ResourceKind::Filesystem || !before.healthy
+            {
+                return Err(HandlerError::new(
+                    "observed filesystem resource identity or health is invalid",
+                ));
             }
             if before.attributes.get("path").and_then(Value::as_str)
                 != Some(desired.spec.path.as_str())
             {
-                return Err(HandlerError::new("observed filesystem path does not match desired path"));
+                return Err(HandlerError::new(
+                    "observed filesystem path does not match desired path",
+                ));
             }
         }
         let root = self.open_root()?;
@@ -267,10 +277,17 @@ impl TypedResourceHandler for ScopedFilesystemHandler {
                     Self::ensure_parent_directories(&root, &desired.spec.path)?;
                     root.write_atomic(
                         &desired.spec.path,
-                        desired.spec.content.as_deref().unwrap_or_default().as_bytes(),
+                        desired
+                            .spec
+                            .content
+                            .as_deref()
+                            .unwrap_or_default()
+                            .as_bytes(),
                         desired.spec.mode.unwrap_or(0o600),
                     )
-                    .map_err(|error| HandlerError::new(format!("apply scoped filesystem resource: {error}")))?;
+                    .map_err(|error| {
+                        HandlerError::new(format!("apply scoped filesystem resource: {error}"))
+                    })?;
                 }
                 FilesystemState::Absent => {
                     if before.is_some() {
@@ -295,7 +312,10 @@ impl TypedResourceHandler for ScopedFilesystemHandler {
             self.ensure_target(desired, context, &root)?;
             let current = Self::observed(desired, &root)?;
             if let Some(before) = before {
-                if current.as_ref().is_some_and(|value| value.fingerprint == before.fingerprint) {
+                if current
+                    .as_ref()
+                    .is_some_and(|value| value.fingerprint == before.fingerprint)
+                {
                     return Ok(());
                 }
                 if !Self::desired_matches(current.as_ref(), desired) {
@@ -319,7 +339,6 @@ impl TypedResourceHandler for ScopedFilesystemHandler {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,7 +353,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "eyval-filesystem-provider-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -391,12 +413,18 @@ mod tests {
         let plan = handler.plan(&desired, before.as_ref()).unwrap();
         let context = context(&desired, plan.target.clone());
 
-        handler.apply(&desired, &plan, before.as_ref(), &context).await.unwrap();
+        handler
+            .apply(&desired, &plan, before.as_ref(), &context)
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(root_path.join("services/api.conf")).unwrap(),
             "version=1\n"
         );
-        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        handler
+            .rollback(&desired, before.as_ref(), &context)
+            .await
+            .unwrap();
         assert!(!root_path.join("services/api.conf").exists());
         std::fs::remove_dir_all(root_path).unwrap();
     }
@@ -409,7 +437,8 @@ mod tests {
         std::fs::set_permissions(
             root_path.join("services/api.conf"),
             std::fs::Permissions::from_mode(0o640),
-        ).unwrap();
+        )
+        .unwrap();
         let handler = ScopedFilesystemHandler::new(&root_path);
         let desired = desired("version=new\n");
         let empty_context = OperationContext {
@@ -427,14 +456,24 @@ mod tests {
         let plan = handler.plan(&desired, before.as_ref()).unwrap();
         let context = context(&desired, plan.target.clone());
 
-        handler.apply(&desired, &plan, before.as_ref(), &context).await.unwrap();
-        handler.rollback(&desired, before.as_ref(), &context).await.unwrap();
+        handler
+            .apply(&desired, &plan, before.as_ref(), &context)
+            .await
+            .unwrap();
+        handler
+            .rollback(&desired, before.as_ref(), &context)
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(root_path.join("services/api.conf")).unwrap(),
             "version=old\n"
         );
         assert_eq!(
-            std::fs::metadata(root_path.join("services/api.conf")).unwrap().permissions().mode() & 0o777,
+            std::fs::metadata(root_path.join("services/api.conf"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o640
         );
         std::fs::remove_dir_all(root_path).unwrap();
