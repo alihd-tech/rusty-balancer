@@ -254,6 +254,22 @@ impl EyvalExecutionAuthorizer {
         validate_identifier(&authority.decision.decision_id, "decisionId")?;
         validate_identifier(&authority.decision.policy_id, "policyId")?;
         validate_identifier(&authority.decision.policy_version, "policyVersion")?;
+        validate_identifier(&authority.decision.action.domain, "decision.action.domain")?;
+        validate_identifier(
+            &authority.decision.action.capability_id,
+            "decision.action.capabilityId",
+        )?;
+        validate_identifier(
+            &authority.decision.action.contract_version,
+            "decision.action.contractVersion",
+        )?;
+        validate_identifier(
+            &authority.decision.action.action_id,
+            "decision.action.actionId",
+        )?;
+        if let Some(policy_epoch) = authority.decision.policy_epoch.as_deref() {
+            validate_identifier(policy_epoch, "decision.policyEpoch")?;
+        }
         validate_identifier(&operation.capability.domain, "capability.domain")?;
         validate_identifier(&operation.capability.id, "capability.id")?;
         validate_identifier(
