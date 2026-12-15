@@ -2036,7 +2036,13 @@ mod tests {
         let actual = ObservedResource {
             id: desired.id.clone(),
             kind: desired.kind,
-            fingerprint: fingerprint(&desired.spec),
+            fingerprint: fingerprint(
+                &serde_json::to_value(
+                    serde_json::from_value::<crate::model::NetworkSpec>(desired.spec.clone())
+                        .unwrap(),
+                )
+                .unwrap(),
+            ),
             healthy: true,
             attributes: BTreeMap::new(),
         };
@@ -2122,7 +2128,13 @@ mod tests {
         let actual = ObservedResource {
             id: desired.id.clone(),
             kind: desired.kind,
-            fingerprint: fingerprint(&desired.spec),
+            fingerprint: fingerprint(
+                &serde_json::to_value(
+                    serde_json::from_value::<crate::model::NetworkSpec>(desired.spec.clone())
+                        .unwrap(),
+                )
+                .unwrap(),
+            ),
             healthy: true,
             attributes: BTreeMap::new(),
         };
