@@ -35,8 +35,7 @@ pub struct ReconcileReport {
 }
 
 struct RollbackRequest<'a> {
-    authorizer: &'a dyn ExecutionAuthorizer,
-    correlation: Option<&'a OperationCorrelation>,
+    authorization: AuthorizationContext<'a>,
     handler: &'a dyn crate::handler::ErasedResourceHandler,
     resource: &'a DesiredResource,
     capabilities: &'a ResourceHandlerCapabilities,
@@ -45,6 +44,13 @@ struct RollbackRequest<'a> {
     before: Option<ObservedResource>,
     required_host_capabilities: Vec<String>,
     cause: String,
+}
+
+#[derive(Clone, Copy)]
+struct AuthorizationContext<'a> {
+    authorizer: &'a dyn ExecutionAuthorizer,
+    correlation: Option<&'a OperationCorrelation>,
+    principal: &'a ExecutionPrincipal,
 }
 
 #[derive(Clone, Copy)]
@@ -200,6 +206,9 @@ impl<S: StateStore> ReconcileEngine<S> {
     ) -> Result<ReconcileReport, StoreError> {
         let mut persisted = snapshot.clone();
         let host_context = self.inspect_host_context().await;
+        let authorization = AuthorizationContext {
+            authorizer,
+            correlation,        };
         let mut report = ReconcileReport::default();
         let mut seen = HashSet::new();
 
@@ -361,9 +370,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 correlation,
             );
             let observe_grant = match self.authorize(
-                authorizer,
-                correlation,
-                &principal,
+                authorization,
                 resource,
                 OperationAction::Observe,
                 &capabilities.required_host_capabilities,
@@ -483,13 +490,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                     } else {
                         self.rollback_operation(
                             RollbackRequest {
-                                authorizer,
-                                correlation,
+                                authorization,
                                 handler,
                                 resource,
-                                capabilities: &capabilities,
-                                principal: &principal,
-                                operation: &mut operation,
+                                capabilities: &capabilities,                                operation: &mut operation,
                                 before,
                                 required_host_capabilities: capabilities
                                     .required_host_capabilities
@@ -692,9 +696,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 &plan.required_host_capabilities,
             );
             let apply_grant = match self.authorize(
-                authorizer,
-                correlation,
-                &principal,
+                authorization,
                 resource,
                 OperationAction::Apply,
                 &required_capabilities,
@@ -800,13 +802,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
                     RollbackRequest {
-                        authorizer,
-                        correlation,
+                        authorization,
                         handler,
                         resource,
-                        capabilities: &capabilities,
-                        principal: &principal,
-                        operation: &mut operation,
+                        capabilities: &capabilities,                        operation: &mut operation,
                         before: before_for_rollback,
                         required_host_capabilities: required_capabilities,
                         cause: detail,
@@ -841,13 +840,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
                     RollbackRequest {
-                        authorizer,
-                        correlation,
+                        authorization,
                         handler,
                         resource,
-                        capabilities: &capabilities,
-                        principal: &principal,
-                        operation: &mut operation,
+                        capabilities: &capabilities,                        operation: &mut operation,
                         before: before_for_rollback,
                         required_host_capabilities: required_capabilities,
                         cause,
@@ -860,9 +856,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 continue;
             }
             let verify_grant = match self.authorize(
-                authorizer,
-                correlation,
-                &principal,
+                authorization,
                 resource,
                 OperationAction::Observe,
                 &required_capabilities,
@@ -876,13 +870,10 @@ impl<S: StateStore> ReconcileEngine<S> {
 
                     self.rollback_operation(
                         RollbackRequest {
-                            authorizer,
-                            correlation,
+                            authorization,
                             handler,
                             resource,
-                            capabilities: &capabilities,
-                            principal: &principal,
-                            operation: &mut operation,
+                            capabilities: &capabilities,                            operation: &mut operation,
                             before: before_for_rollback,
                             required_host_capabilities: required_capabilities,
                             cause: detail,
@@ -910,13 +901,10 @@ impl<S: StateStore> ReconcileEngine<S> {
                 let before_for_rollback = operation.before.clone();
                 self.rollback_operation(
                     RollbackRequest {
-                        authorizer,
-                        correlation,
+                        authorization,
                         handler,
                         resource,
-                        capabilities: &capabilities,
-                        principal: &principal,
-                        operation: &mut operation,
+                        capabilities: &capabilities,                        operation: &mut operation,
                         before: before_for_rollback,
                         required_host_capabilities: required_capabilities,
                         cause,
@@ -955,13 +943,10 @@ impl<S: StateStore> ReconcileEngine<S> {
 
                     self.rollback_operation(
                         RollbackRequest {
-                            authorizer,
-                            correlation,
+                            authorization,
                             handler,
                             resource,
-                            capabilities: &capabilities,
-                            principal: &principal,
-                            operation: &mut operation,
+                            capabilities: &capabilities,                            operation: &mut operation,
                             before: before_for_rollback,
                             required_host_capabilities: required_capabilities,
                             cause: detail,
@@ -978,13 +963,10 @@ impl<S: StateStore> ReconcileEngine<S> {
 
                     self.rollback_operation(
                         RollbackRequest {
-                            authorizer,
-                            correlation,
+                            authorization,
                             handler,
                             resource,
-                            capabilities: &capabilities,
-                            principal: &principal,
-                            operation: &mut operation,
+                            capabilities: &capabilities,                            operation: &mut operation,
                             before: before_for_rollback,
                             required_host_capabilities: required_capabilities,
                             cause: detail,
@@ -1046,20 +1028,24 @@ impl<S: StateStore> ReconcileEngine<S> {
 
     fn authorize(
         &self,
-        authorizer: &dyn ExecutionAuthorizer,
-        correlation: Option<&OperationCorrelation>,
-        principal: &ExecutionPrincipal,
+        authorization: AuthorizationContext<'_>,
         resource: &DesiredResource,
         action: OperationAction,
         required_host_capabilities: &[String],
         supported_platforms: &[String],
         scope: AuthorizationScope<'_>,
     ) -> Result<AuthorizationGrant, AuthorizationError> {
-        authorizer.authorize(&AuthorizationRequest {
-            operation_id: correlation.map(|value| value.operation_id.clone()),
-            attempt_id: correlation.map(|value| value.attempt_id.clone()),
-            idempotency_key: correlation.map(|value| value.idempotency_key.clone()),
-            principal: principal.clone(),
+        authorization.authorizer.authorize(&AuthorizationRequest {
+            operation_id: authorization
+                .correlation
+                .map(|value| value.operation_id.clone()),
+            attempt_id: authorization
+                .correlation
+                .map(|value| value.attempt_id.clone()),
+            idempotency_key: authorization
+                .correlation
+                .map(|value| value.idempotency_key.clone()),
+            principal: authorization.principal.clone(),
             action,
             resource_id: resource.id.clone(),
             kind: resource.kind,
@@ -1079,17 +1065,17 @@ impl<S: StateStore> ReconcileEngine<S> {
         persisted: &mut RuntimeSnapshot,
     ) -> Result<(), StoreError> {
         let RollbackRequest {
-            authorizer,
-            correlation,
+            authorization,
             handler,
             resource,
             capabilities,
-            principal,
             operation,
             before,
             required_host_capabilities,
             cause,
         } = request;
+        let principal = authorization.principal;
+        let correlation = authorization.correlation;
         let target_and_context = operation
             .plan
             .as_ref()
@@ -1129,9 +1115,7 @@ impl<S: StateStore> ReconcileEngine<S> {
         }
 
         let rollback_grant = match self.authorize(
-            authorizer,
-            correlation,
-            principal,
+            authorization,
             resource,
             OperationAction::Rollback,
             &required_host_capabilities,
@@ -1221,9 +1205,7 @@ impl<S: StateStore> ReconcileEngine<S> {
             return Ok(());
         }
         let verify_grant = match self.authorize(
-            authorizer,
-            correlation,
-            principal,
+            authorization,
             resource,
             OperationAction::Observe,
             &required_host_capabilities,
