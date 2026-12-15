@@ -442,7 +442,7 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
         let Some(addresses_value) = observed.attributes.get("addresses") else {
             return false;
         };
-        let Ok(addresses) = serde_json::from_value::<Vec<String>>(addresses_value.clone()) else {
+        let Ok(addresses) = serde_json::from_value::<Vec<IpNet>>(addresses_value.clone()) else {
             return false;
         };
         let Some(routes_value) = observed.attributes.get("routes") else {
