@@ -208,7 +208,8 @@ impl<S: StateStore> ReconcileEngine<S> {
         let host_context = self.inspect_host_context().await;
         let authorization = AuthorizationContext {
             authorizer,
-            correlation,        };
+            correlation,
+        };
         let mut report = ReconcileReport::default();
         let mut seen = HashSet::new();
 
@@ -493,7 +494,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                                 authorization,
                                 handler,
                                 resource,
-                                capabilities: &capabilities,                                operation: &mut operation,
+                                capabilities: &capabilities,
+                                operation: &mut operation,
                                 before,
                                 required_host_capabilities: capabilities
                                     .required_host_capabilities
@@ -805,7 +807,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                         authorization,
                         handler,
                         resource,
-                        capabilities: &capabilities,                        operation: &mut operation,
+                        capabilities: &capabilities,
+                        operation: &mut operation,
                         before: before_for_rollback,
                         required_host_capabilities: required_capabilities,
                         cause: detail,
@@ -843,7 +846,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                         authorization,
                         handler,
                         resource,
-                        capabilities: &capabilities,                        operation: &mut operation,
+                        capabilities: &capabilities,
+                        operation: &mut operation,
                         before: before_for_rollback,
                         required_host_capabilities: required_capabilities,
                         cause,
@@ -873,7 +877,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                             authorization,
                             handler,
                             resource,
-                            capabilities: &capabilities,                            operation: &mut operation,
+                            capabilities: &capabilities,
+                            operation: &mut operation,
                             before: before_for_rollback,
                             required_host_capabilities: required_capabilities,
                             cause: detail,
@@ -904,7 +909,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                         authorization,
                         handler,
                         resource,
-                        capabilities: &capabilities,                        operation: &mut operation,
+                        capabilities: &capabilities,
+                        operation: &mut operation,
                         before: before_for_rollback,
                         required_host_capabilities: required_capabilities,
                         cause,
@@ -946,7 +952,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                             authorization,
                             handler,
                             resource,
-                            capabilities: &capabilities,                            operation: &mut operation,
+                            capabilities: &capabilities,
+                            operation: &mut operation,
                             before: before_for_rollback,
                             required_host_capabilities: required_capabilities,
                             cause: detail,
@@ -966,7 +973,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                             authorization,
                             handler,
                             resource,
-                            capabilities: &capabilities,                            operation: &mut operation,
+                            capabilities: &capabilities,
+                            operation: &mut operation,
                             before: before_for_rollback,
                             required_host_capabilities: required_capabilities,
                             cause: detail,
