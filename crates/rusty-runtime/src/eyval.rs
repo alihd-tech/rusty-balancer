@@ -8,6 +8,7 @@
 
 use crate::{
     handler::{AuthorizationError, AuthorizationGrant, AuthorizationRequest, ExecutionAuthorizer},
+    model::DesiredResource,
     transaction::OperationAction,
 };
 use serde::{Deserialize, Serialize};
@@ -140,11 +141,52 @@ pub struct EyvalDispatchEnvelope {
     pub idempotency_key: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EyvalCallerContext {
     pub actor_id: String,
     pub principal_id: String,
     pub session_id: String,
+}
+
+
+/// Strict protocol-v3 request accepted by the Rusty Runtime adapter.
+/// Caller credentials and local installation identity are supplied separately
+/// by the trusted Unix-socket/API adapter, never by this payload.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EyvalRuntimeReconcileRequest {
+    pub protocol_version: u32,
+    pub operation: EyvalOperationEnvelope,
+    pub attempt: EyvalOperationAttempt,
+    pub dispatch: EyvalDispatchEnvelope,
+    pub desired: DesiredResource,
+}
+
+impl EyvalRuntimeReconcileRequest {
+    pub const PROTOCOL_VERSION: u32 = 3;
+
+    pub fn validate_protocol_version(&self) -> Result<(), AuthorizationError> {
+        if self.protocol_version != Self::PROTOCOL_VERSION {
+            return Err(denied("runtime.reconcile requires protocol version 3"));
+        }
+        Ok(())
+    }
+}
+
+/// Mutations remain disabled unless the installer/runtime acceptance gate
+/// explicitly advances to Accepted.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EyvalMutationGate {
+    #[default]
+    Disabled,
+    Accepted,
+}
+
+impl EyvalMutationGate {
+    pub const fn is_enabled(self) -> bool {
+        matches!(self, Self::Accepted)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -222,7 +264,38 @@ impl EyvalExecutionAuthorizer {
         validate_identifier(&target.domain, "target.domain")?;
         validate_identifier(&target.kind, "target.kind")?;
         validate_identifier(&target.id, "target.id")?;
+        validate_identifier(&self.caller.actor_id, "actorId")?;
+        validate_identifier(&self.caller.principal_id, "principalId")?;
         validate_identifier(&self.caller.session_id, "sessionId")?;
+        validate_identifier(&self.local_identity.installation_id, "localInstallationId")?;
+        validate_identifier(&self.local_identity.host_id, "localHostId")?;
+        validate_identifier(&self.local_identity.node_id, "localNodeId")?;
+        validate_identity_reference(&authority.authenticated_principal, "authenticatedPrincipal")?;
+        validate_identity_reference(&authority.effective_principal, "effectivePrincipal")?;
+        validate_scope(&authority.administrative_scope, "administrativeScope")?;
+        validate_identity_reference(&self.attempt.executor, "attempt.executor")?;
+        validate_identity_reference(&self.dispatch.executor, "dispatch.executor")?;
+        validate_scope(&target.administrative_scope, "target.administrativeScope")?;
+        if let Some(initiator) = &authority.initiator {
+            validate_identity_reference(initiator, "initiator")?;
+        }
+        if let Some(owner) = &target.owning_installation {
+            validate_identity_reference(owner, "target.owningInstallation")?;
+        }
+        if let Some(owner) = &target.owning_node {
+            validate_identity_reference(owner, "target.owningNode")?;
+        }
+        let idempotency_key = operation
+            .idempotency_key
+            .as_deref()
+            .ok_or_else(|| denied("Eyval operation requires an idempotency key"))?;
+        validate_identifier(idempotency_key, "idempotencyKey")?;
+        if self.dispatch.idempotency_key.as_deref() != Some(idempotency_key) {
+            return Err(denied("Eyval dispatch idempotency key does not match the operation"));
+        }
+        if let Some(valid_until) = authority.decision.valid_until.as_deref() {
+            timestamp(valid_until)?;
+        }
 
         if operation.offline_authority_grant.is_some() {
             return Err(denied(
@@ -243,11 +316,6 @@ impl EyvalExecutionAuthorizer {
             || self.dispatch.executor.kind != "provider"
             || self.dispatch.executor.id != "eyval-host-runtime"
             || self.dispatch.target != *target
-            || self
-                .dispatch
-                .idempotency_key
-                .as_deref()
-                .is_some_and(|key| operation.idempotency_key.as_deref() != Some(key))
         {
             return Err(denied(
                 "Eyval operation, attempt and dispatch bindings are inconsistent",
@@ -256,11 +324,14 @@ impl EyvalExecutionAuthorizer {
         if dispatch_created_at > now || dispatch_expires_at <= now {
             return Err(denied("Eyval dispatch is not currently valid"));
         }
-        if let (Some(claimed_at), Some(started_at)) =
-            (self.attempt.claimed_at.as_deref(), attempt_started_at)
-        {
-            if timestamp(claimed_at)? > started_at || dispatch_created_at > started_at {
-                return Err(denied("Eyval attempt start precedes its claim or dispatch"));
+        if let Some(started_at) = attempt_started_at {
+            if started_at < submitted_at || dispatch_created_at > started_at {
+                return Err(denied("Eyval attempt start precedes operation submission or dispatch"));
+            }
+        }
+        if let Some(claimed_at) = self.attempt.claimed_at.as_deref() {
+            if timestamp(claimed_at)? > attempt_started_at.unwrap_or(now) {
+                return Err(denied("Eyval attempt claim occurs after its start"));
             }
         }
         if let (Some(deadline_at), Some(started_at)) =
@@ -332,6 +403,22 @@ impl EyvalExecutionAuthorizer {
         }
 
         if let Some(delegation) = &authority.delegation {
+            validate_identifier(&delegation.grant_id, "delegation.grantId")?;
+            validate_identity_reference(&delegation.delegator, "delegation.delegator")?;
+            validate_identity_reference(&delegation.delegate, "delegation.delegate")?;
+            validate_scope(&delegation.administrative_scope, "delegation.administrativeScope")?;
+            for delegated_target in &delegation.targets {
+                validate_identifier(&delegated_target.domain, "delegation.target.domain")?;
+                validate_identifier(&delegated_target.kind, "delegation.target.kind")?;
+                validate_identifier(&delegated_target.id, "delegation.target.id")?;
+                validate_scope(&delegated_target.administrative_scope, "delegation.target.administrativeScope")?;
+            }
+            for action in &delegation.actions {
+                validate_identifier(&action.domain, "delegation.action.domain")?;
+                validate_identifier(&action.capability_id, "delegation.action.capabilityId")?;
+                validate_identifier(&action.contract_version, "delegation.action.contractVersion")?;
+                validate_identifier(&action.action_id, "delegation.action.actionId")?;
+            }
             let issued_at = timestamp(&delegation.issued_at)?;
             let expires_at = timestamp(&delegation.expires_at)?;
             if issued_at > evaluated_at || expires_at <= evaluated_at || expires_at <= now {
@@ -404,15 +491,31 @@ impl EyvalExecutionAuthorizer {
                 "Rusty desired resource does not match the exact Eyval target",
             ));
         }
+        if let Some(execution_target) = request.target.as_ref() {
+            if execution_target.resource_kind.as_str() != target.kind
+                || execution_target.resource_id.0 != expected_resource
+                || execution_target.validate().is_err()
+            {
+                return Err(denied(
+                    "Rusty execution target does not match the exact Eyval target identity",
+                ));
+            }
+        }
         if request.action != OperationAction::Observe {
             if !self.mutations_enabled {
                 return Err(denied(
                     "host mutation is disabled until the Eyval runtime acceptance gate is enabled",
                 ));
             }
-            if request.target.is_none() {
+            let execution_target = request.target.as_ref().ok_or_else(|| {
+                denied("host mutation requires a target-scoped execution identity")
+            })?;
+            if execution_target.resource_kind.as_str() != target.kind
+                || execution_target.resource_id.0 != expected_resource
+                || execution_target.validate().is_err()
+            {
                 return Err(denied(
-                    "host mutation requires a target-scoped execution identity",
+                    "Rusty execution target does not match the exact Eyval target identity",
                 ));
             }
             let valid_until = self
@@ -423,9 +526,13 @@ impl EyvalExecutionAuthorizer {
                 .as_deref()
                 .ok_or_else(|| denied("mutating Eyval decisions require an explicit expiry"))?;
             let now = OffsetDateTime::now_utc();
-            if timestamp(valid_until)? <= now || timestamp(&self.dispatch.expires_at)? <= now {
+            let decision_expires_at = timestamp(valid_until)?;
+            if decision_expires_at <= now
+                || timestamp(&self.dispatch.expires_at)? <= now
+                || dispatch_expires_at > decision_expires_at
+            {
                 return Err(denied(
-                    "Eyval dispatch or authorization decision has expired",
+                    "Eyval dispatch or authorization decision is expired or outlives its policy decision",
                 ));
             }
         }
@@ -455,6 +562,26 @@ fn only_target(
         ));
     }
     Ok(&targets[0])
+}
+
+fn validate_identity_reference(
+    value: &EyvalIdentityReference,
+    field: &str,
+) -> Result<(), AuthorizationError> {
+    validate_identifier(&value.kind, &format!("{field}.kind"))?;
+    validate_identifier(&value.namespace, &format!("{field}.namespace"))?;
+    validate_identifier(&value.id, &format!("{field}.id"))?;
+    validate_identifier(&value.issuer, &format!("{field}.issuer"))
+}
+
+fn validate_scope(
+    value: &EyvalAdministrativeScope,
+    field: &str,
+) -> Result<(), AuthorizationError> {
+    validate_identifier(&value.kind, &format!("{field}.kind"))?;
+    validate_identifier(&value.namespace, &format!("{field}.namespace"))?;
+    validate_identifier(&value.id, &format!("{field}.id"))?;
+    validate_identifier(&value.issuer, &format!("{field}.issuer"))
 }
 
 fn validate_identifier(value: &str, field: &str) -> Result<(), AuthorizationError> {
@@ -491,7 +618,16 @@ mod tests {
         }
     }
 
+    fn timestamp_in(offset_seconds: i64) -> String {
+        (OffsetDateTime::now_utc() + time::Duration::seconds(offset_seconds))
+            .format(&Rfc3339)
+            .unwrap()
+    }
+
     fn operation() -> EyvalOperationEnvelope {
+        let evaluated_at = timestamp_in(-60);
+        let submitted_at = timestamp_in(-30);
+        let valid_until = timestamp_in(600);
         serde_json::from_value(json!({
             "operationId": "eyval-operation-1",
             "capability": {
@@ -560,12 +696,12 @@ mod tests {
                         "actionId": "reconcile"
                     },
                     "outcome": "allow",
-                    "evaluatedAt": "2026-12-14T00:00:00Z",
-                    "validUntil": "2026-12-15T00:00:00Z",
+                    "evaluatedAt": evaluated_at,
+                    "validUntil": valid_until,
                     "policyEpoch": "epoch-1"
                 }
             },
-            "submittedAt": "2026-12-14T00:00:00Z",
+            "submittedAt": submitted_at,
             "idempotencyKey": "eyval-idempotency-1"
         }))
         .unwrap()
@@ -585,9 +721,9 @@ mod tests {
             "attemptNumber": 1,
             "executor": executor.clone(),
             "outcome": "executing",
-            "claimedAt": "2026-12-14T00:00:00Z",
-            "startedAt": "2026-12-14T00:00:00Z",
-            "deadlineAt": "2026-12-14T23:00:00Z"
+            "claimedAt": timestamp_in(-8),
+            "startedAt": timestamp_in(-4),
+            "deadlineAt": timestamp_in(300)
         }))
         .unwrap();
         let dispatch: EyvalDispatchEnvelope = serde_json::from_value(json!({
@@ -596,8 +732,8 @@ mod tests {
             "attemptId": "attempt-1",
             "executor": executor,
             "target": operation.targets[0],
-            "createdAt": "2026-12-14T00:00:00Z",
-            "expiresAt": "2026-12-14T23:00:00Z",
+            "createdAt": timestamp_in(-6),
+            "expiresAt": timestamp_in(240),
             "idempotencyKey": "eyval-idempotency-1"
         }))
         .unwrap();
@@ -642,6 +778,77 @@ mod tests {
                 Some(target)
             },
         }
+    }
+
+    #[test]
+    fn mutation_gate_defaults_to_disabled() {
+        assert_eq!(EyvalMutationGate::default(), EyvalMutationGate::Disabled);
+        assert!(!EyvalMutationGate::default().is_enabled());
+        assert!(EyvalMutationGate::Accepted.is_enabled());
+    }
+
+    #[test]
+    fn rejects_dispatch_without_exact_operation_idempotency_key() {
+        let (attempt, mut dispatch) = attempt_and_dispatch();
+        dispatch.idempotency_key = None;
+        assert!(EyvalExecutionAuthorizer::new(
+            operation(),
+            attempt,
+            dispatch,
+            caller(),
+            identity(),
+            true,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rejects_rusty_target_identity_that_differs_from_eyval_target() {
+        let (attempt, dispatch) = attempt_and_dispatch();
+        let authorizer = EyvalExecutionAuthorizer::new(
+            operation(),
+            attempt,
+            dispatch,
+            caller(),
+            identity(),
+            true,
+        )
+        .unwrap();
+        let mut bad = request(OperationAction::Apply);
+        bad.target = Some(TargetIdentity::new(
+            ResourceKind::Service,
+            ResourceId("host:service:other".into()),
+            "systemd:nginx.service",
+            TargetScope::SystemdUnit {
+                unit: "nginx.service".into(),
+                invocation_id: None,
+                definition_fingerprint: None,
+            },
+        ));
+        assert!(authorizer.authorize(&bad).is_err());
+    }
+
+    #[test]
+    fn protocol_v3_request_rejects_legacy_or_unknown_versions() {
+        let (attempt, dispatch) = attempt_and_dispatch();
+        let request = EyvalRuntimeReconcileRequest {
+            protocol_version: 2,
+            operation: operation(),
+            attempt,
+            dispatch,
+            desired: crate::model::DesiredResource {
+                id: ResourceId("host:service:nginx".into()),
+                kind: ResourceKind::Service,
+                revision: 1,
+                spec: json!({"unit":"nginx.service","enabled":true,"state":"running"}),
+            },
+        };
+        assert!(request.validate_protocol_version().is_err());
+        let valid = EyvalRuntimeReconcileRequest {
+            protocol_version: 3,
+            ..request
+        };
+        assert!(valid.validate_protocol_version().is_ok());
     }
 
     #[test]
