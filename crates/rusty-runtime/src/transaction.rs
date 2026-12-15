@@ -172,12 +172,37 @@ impl RuntimeOperation {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsumedOperationAttempt {
+    pub external_operation_id: String,
+    pub attempt_id: String,
+    pub idempotency_key: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperationJournal {
     pub operations: Vec<RuntimeOperation>,
+    #[serde(default)]
+    pub consumed_attempts: Vec<ConsumedOperationAttempt>,
 }
 
 impl OperationJournal {
+    pub fn has_consumed_attempt(&self, external_operation_id: &str, attempt_id: &str) -> bool {
+        self.consumed_attempts.iter().any(|attempt| {
+            attempt.external_operation_id == external_operation_id
+                && attempt.attempt_id == attempt_id
+        })
+    }
+
+    pub fn record_consumed_attempt(&mut self, attempt: ConsumedOperationAttempt) -> bool {
+        if self.has_consumed_attempt(&attempt.external_operation_id, &attempt.attempt_id) {
+            return false;
+        }
+        self.consumed_attempts.push(attempt);
+        true
+    }
+
     pub fn record(&mut self, operation: RuntimeOperation) {
         if let Some(existing) = self
             .operations
