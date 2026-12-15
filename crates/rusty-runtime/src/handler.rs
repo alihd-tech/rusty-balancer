@@ -441,11 +441,7 @@ impl<H: TypedResourceHandler> ErasedResourceHandler for TypedHandlerAdapter<H> {
         self.inner.capabilities()
     }
 
-    fn is_converged(
-        &self,
-        desired: &DesiredResource,
-        observed: Option<&ObservedResource>,
-    ) -> bool {
+    fn is_converged(&self, desired: &DesiredResource, observed: Option<&ObservedResource>) -> bool {
         let Ok(typed) = self.decode(desired) else {
             return false;
         };

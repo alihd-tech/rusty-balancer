@@ -436,7 +436,10 @@ impl TypedResourceHandler for WorkloadHandler {
         let expected_spec = fingerprint(
             &serde_json::to_value(Self::config_spec(&desired.spec)).unwrap_or(Value::Null),
         );
-        if observed.attributes.get("spec_fingerprint").and_then(Value::as_str)
+        if observed
+            .attributes
+            .get("spec_fingerprint")
+            .and_then(Value::as_str)
             != Some(expected_spec.as_str())
         {
             return false;

@@ -458,9 +458,20 @@ impl TypedResourceHandler for NetworkInterfaceHandler {
             .get("mtu")
             .and_then(Value::as_u64)
             .and_then(|value| u32::try_from(value).ok());
-        desired.spec.addresses.iter().all(|address| addresses.contains(address))
-            && desired.spec.routes.iter().all(|route| routes.contains(route))
-            && desired.spec.mtu.map_or(true, |expected| mtu == Some(expected))
+        desired
+            .spec
+            .addresses
+            .iter()
+            .all(|address| addresses.contains(address))
+            && desired
+                .spec
+                .routes
+                .iter()
+                .all(|route| routes.contains(route))
+            && desired
+                .spec
+                .mtu
+                .map_or(true, |expected| mtu == Some(expected))
     }
 
     fn observe<'a>(

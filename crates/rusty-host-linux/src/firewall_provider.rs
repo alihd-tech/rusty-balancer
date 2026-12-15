@@ -322,11 +322,20 @@ impl TypedResourceHandler for FirewallPolicyHandler {
                 == Some(desired.spec.table.as_str())
             && observed.attributes.get("chain").and_then(Value::as_str)
                 == Some(desired.spec.chain.as_str())
-            && observed.attributes.get("resource_marker").and_then(Value::as_str)
+            && observed
+                .attributes
+                .get("resource_marker")
+                .and_then(Value::as_str)
                 == Some(expected_resource.as_str())
-            && observed.attributes.get("expected_spec").and_then(Value::as_str)
+            && observed
+                .attributes
+                .get("expected_spec")
+                .and_then(Value::as_str)
                 == Some(expected_spec.as_str())
-            && observed.attributes.get("managed_spec").and_then(Value::as_str)
+            && observed
+                .attributes
+                .get("managed_spec")
+                .and_then(Value::as_str)
                 == Some(expected_spec.as_str())
     }
 

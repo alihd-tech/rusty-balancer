@@ -279,8 +279,7 @@ impl TypedResourceHandler for CgroupV2Handler {
                 ];
                 fields.iter().all(|(key, expected)| {
                     expected.as_deref().map_or(true, |expected| {
-                        observed.attributes.get(*key).and_then(Value::as_str)
-                            == Some(expected)
+                        observed.attributes.get(*key).and_then(Value::as_str) == Some(expected)
                     })
                 })
             }),
