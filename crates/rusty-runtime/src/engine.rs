@@ -259,8 +259,7 @@ impl<S: StateStore> ReconcileEngine<S> {
                 let attempt_was_consumed = snapshot.operations.operations.iter().any(|operation| {
                     operation.external_operation_id.as_deref()
                         == Some(correlation.operation_id.as_str())
-                        && operation.attempt_id.as_deref()
-                            == Some(correlation.attempt_id.as_str())
+                        && operation.attempt_id.as_deref() == Some(correlation.attempt_id.as_str())
                 });
                 if attempt_was_consumed {
                     let detail = "Eyval attempt ID has already been consumed for this logical operation; submit a fresh attempt".to_owned();
@@ -268,14 +267,13 @@ impl<S: StateStore> ReconcileEngine<S> {
                     continue;
                 }
 
-                let pending_other_local_operation = snapshot.operations.operations.iter().any(
-                    |operation| {
+                let pending_other_local_operation =
+                    snapshot.operations.operations.iter().any(|operation| {
                         operation.id != operation_id
                             && !operation.phase.is_terminal()
                             && operation.external_operation_id.as_deref()
                                 == Some(correlation.operation_id.as_str())
-                    },
-                );
+                    });
                 if pending_other_local_operation {
                     let detail = "Eyval operation already has an interrupted local operation under a different resource revision; startup recovery must classify it before a fresh attempt".to_owned();
                     report.failed.push((resource.id.clone(), detail));
