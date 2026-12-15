@@ -134,10 +134,12 @@ impl ScopedRoot {
         Self::validate_path(path, 4096)?;
         let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
         let parent = if parent.is_empty() { "." } else { parent };
+        // Mutation and durability syscalls (mkdirat, renameat, unlinkat,
+        // fsync) require a real readable directory descriptor, not O_PATH.
         let parent_file = if parent == "." {
-            self.open_relative_unchecked(".", libc::O_PATH | libc::O_DIRECTORY, 0)?
+            self.open_relative_unchecked(".", libc::O_RDONLY | libc::O_DIRECTORY, 0)?
         } else {
-            self.open_relative(parent, libc::O_PATH | libc::O_DIRECTORY, 0)?
+            self.open_relative(parent, libc::O_RDONLY | libc::O_DIRECTORY, 0)?
         };
         let name = CString::new(name)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "filename contains NUL"))?;
@@ -173,7 +175,9 @@ impl ScopedRoot {
     }
 
     pub(crate) fn write_control(&self, path: &str, content: &[u8]) -> io::Result<()> {
-        let mut file = self.open_relative(path, libc::O_WRONLY, 0)?;
+        // O_TRUNC is ignored by cgroupfs control files but gives the regular
+        // file-backed test provider the same replace-value semantics.
+        let mut file = self.open_relative(path, libc::O_WRONLY | libc::O_TRUNC, 0)?;
         file.write_all(content)?;
         file.flush()
     }
