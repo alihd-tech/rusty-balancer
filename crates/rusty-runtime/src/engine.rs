@@ -256,14 +256,15 @@ impl<S: StateStore> ReconcileEngine<S> {
             let operation_id = operation_id(resource);
             let previous_operation = snapshot.operations.get(&operation_id).cloned();
             if let Some(correlation) = correlation {
-                let attempt_was_consumed = snapshot.operations.has_consumed_attempt(
-                    &correlation.operation_id,
-                    &correlation.attempt_id,
-                ) || snapshot.operations.operations.iter().any(|operation| {
-                    operation.external_operation_id.as_deref()
-                        == Some(correlation.operation_id.as_str())
-                        && operation.attempt_id.as_deref() == Some(correlation.attempt_id.as_str())
-                });
+                let attempt_was_consumed = snapshot
+                    .operations
+                    .has_consumed_attempt(&correlation.operation_id, &correlation.attempt_id)
+                    || snapshot.operations.operations.iter().any(|operation| {
+                        operation.external_operation_id.as_deref()
+                            == Some(correlation.operation_id.as_str())
+                            && operation.attempt_id.as_deref()
+                                == Some(correlation.attempt_id.as_str())
+                    });
                 if attempt_was_consumed {
                     let detail = "Eyval attempt ID has already been consumed for this logical operation; submit a fresh attempt".to_owned();
                     report.failed.push((resource.id.clone(), detail));
@@ -293,11 +294,13 @@ impl<S: StateStore> ReconcileEngine<S> {
                     continue;
                 }
 
-                snapshot.operations.record_consumed_attempt(ConsumedOperationAttempt {
-                    external_operation_id: correlation.operation_id.clone(),
-                    attempt_id: correlation.attempt_id.clone(),
-                    idempotency_key: correlation.idempotency_key.clone(),
-                });
+                snapshot
+                    .operations
+                    .record_consumed_attempt(ConsumedOperationAttempt {
+                        external_operation_id: correlation.operation_id.clone(),
+                        attempt_id: correlation.attempt_id.clone(),
+                        idempotency_key: correlation.idempotency_key.clone(),
+                    });
             }
             snapshot
                 .desired
@@ -2270,12 +2273,9 @@ mod tests {
         assert_eq!(operation.attempt_id.as_deref(), Some("attempt-1"));
         assert_eq!(operation.idempotency_key, "eyval-idempotency-1");
 
-        let second_attempt = OperationCorrelation::new(
-            "eyval-operation-1",
-            "attempt-2",
-            "eyval-idempotency-1",
-        )
-        .unwrap();
+        let second_attempt =
+            OperationCorrelation::new("eyval-operation-1", "attempt-2", "eyval-idempotency-1")
+                .unwrap();
         let second = engine
             .reconcile_authorized(
                 std::slice::from_ref(&desired),
