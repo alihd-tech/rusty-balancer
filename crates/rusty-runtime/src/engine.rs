@@ -302,9 +302,17 @@ impl<S: StateStore> ReconcileEngine<S> {
                         idempotency_key: correlation.idempotency_key.clone(),
                     });
             }
-            snapshot
-                .desired
-                .insert(resource.id.clone(), resource.clone());
+            // Local reconciliation accepts desired state independently of the
+            // execution policy. A correlated dispatch has no such authority:
+            // keep the previous intent until admission succeeds.
+            let advances_dispatched_intent = correlation.is_some()
+                && !recovering
+                && snapshot.desired.get(&resource.id) != Some(resource);
+            if correlation.is_none() {
+                snapshot
+                    .desired
+                    .insert(resource.id.clone(), resource.clone());
+            }
 
             let Some(handler) = self.handlers.resolve(resource.kind) else {
                 let detail = format!("no handler is registered for {} resources", resource.kind);
@@ -540,7 +548,8 @@ impl<S: StateStore> ReconcileEngine<S> {
                 }
             }
 
-            if handler.is_converged(resource, observed.as_ref()) {
+            let converged = handler.is_converged(resource, observed.as_ref());
+            if converged && !advances_dispatched_intent {
                 let mut operation = previous_operation.clone().or_else(|| {
                     correlation.map(|correlation| {
                         RuntimeOperation::for_resource(
@@ -808,10 +817,20 @@ impl<S: StateStore> ReconcileEngine<S> {
                 Some(&plan.target),
                 Some(&operation_host_context),
             ));
-            operation.phase = OperationPhase::Applying;
-            snapshot.operations.record(operation.clone());
-            self.persist_if_changed(&mut snapshot, &mut persisted)
-                .await?;
+            if converged {
+                // Even a no-op changes durable intent when it advances a
+                // dispatched revision. Require Apply authority, but do not
+                // invoke the provider when independent observation agrees.
+                snapshot
+                    .desired
+                    .insert(resource.id.clone(), resource.clone());
+                operation.phase = OperationPhase::Committed;
+                operation.after = observed;
+                operation.detail = None;
+                snapshot.operations.record(operation);
+                report.unchanged += 1;
+                continue;
+            }
 
             if let Err(detail) = self
                 .revalidate_target(&plan.target, &operation_host_context)
@@ -827,6 +846,18 @@ impl<S: StateStore> ReconcileEngine<S> {
                     .await?;
                 continue;
             }
+
+            // Persist admitted intent and the Applying record together, before
+            // any provider side effect. A denied target never reaches this write.
+            if advances_dispatched_intent {
+                snapshot
+                    .desired
+                    .insert(resource.id.clone(), resource.clone());
+            }
+            operation.phase = OperationPhase::Applying;
+            snapshot.operations.record(operation.clone());
+            self.persist_if_changed(&mut snapshot, &mut persisted)
+                .await?;
 
             let apply_context = operation_context(
                 &operation_id,
@@ -1909,6 +1940,106 @@ mod tests {
             store.snapshot().operations.operations[0].phase,
             OperationPhase::Failed
         );
+    }
+
+    #[tokio::test]
+    async fn denied_dispatch_leaves_stored_intent_unchanged_even_when_converged() {
+        for already_converged in [false, true] {
+            let store = MemoryStore::default();
+            let current = desired_resource();
+            let mut incoming = current.clone();
+            incoming.revision += 1;
+            incoming.spec["mtu"] = serde_json::json!(1400);
+            let mut observed = observed_before(&incoming);
+            if already_converged {
+                observed.fingerprint = fingerprint(
+                    &serde_json::to_value(
+                        serde_json::from_value::<NetworkSpec>(incoming.spec.clone()).unwrap(),
+                    )
+                    .unwrap(),
+                );
+            }
+            let handler = FakeNetworkHandler {
+                observed: Arc::new(Mutex::new(Some(observed))),
+                ..FakeNetworkHandler::default()
+            };
+            let apply_count = Arc::clone(&handler.apply_count);
+            let engine = test_engine(registry(handler), ReadOnlyAuthorizer, store.clone());
+            let mut snapshot = RuntimeSnapshot::default();
+            snapshot.desired.insert(current.id.clone(), current.clone());
+            store.seed(snapshot).await;
+            let correlation =
+                OperationCorrelation::new("operation", "denied-attempt", "key").unwrap();
+            let report = engine
+                .reconcile_authorized(
+                    std::slice::from_ref(&incoming),
+                    ExecutionPrincipal::system(),
+                    &ReadOnlyAuthorizer,
+                    &correlation,
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(report.applied, 0);
+            assert_eq!(report.unchanged, 0);
+            assert_eq!(report.failed.len(), 1);
+            assert!(report.failed[0].1.contains("apply authorization denied"));
+            assert_eq!(store.snapshot().desired.get(&current.id), Some(&current));
+            assert_eq!(apply_count.load(Ordering::Relaxed), 0);
+            assert!(store
+                .snapshot()
+                .operations
+                .has_consumed_attempt("operation", "denied-attempt"));
+
+            let authorized =
+                OperationCorrelation::new("operation", "authorized-attempt", "key").unwrap();
+            let report = engine
+                .reconcile_authorized(
+                    std::slice::from_ref(&incoming),
+                    ExecutionPrincipal::system(),
+                    &AllowAllAuthorizer,
+                    &authorized,
+                )
+                .await
+                .unwrap();
+
+            assert!(report.failed.is_empty(), "{report:?}");
+            assert_eq!(store.snapshot().desired.get(&incoming.id), Some(&incoming));
+            assert_eq!(
+                apply_count.load(Ordering::Relaxed),
+                usize::from(!already_converged)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_with_stale_target_does_not_store_intent() {
+        let store = MemoryStore::default();
+        let handler = FakeNetworkHandler::default();
+        let inspector = Arc::new(FlippingTargetInspector {
+            calls: Arc::new(AtomicUsize::new(0)),
+            mismatch_on_call: 2,
+        });
+        let engine = test_engine_with_inspector(
+            registry(handler),
+            ReadOnlyAuthorizer,
+            store.clone(),
+            inspector,
+        );
+        let desired = desired_resource();
+        let correlation = OperationCorrelation::new("operation", "stale-attempt", "key").unwrap();
+        let report = engine
+            .reconcile_authorized(
+                std::slice::from_ref(&desired),
+                ExecutionPrincipal::system(),
+                &AllowAllAuthorizer,
+                &correlation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.applied, 0);
+        assert!(report.failed[0].1.contains("immediately before apply"));
+        assert!(!store.snapshot().desired.contains_key(&desired.id));
     }
 
     #[tokio::test]
