@@ -4,8 +4,11 @@ services:
       context: ..
       dockerfile: Dockerfile
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${RUSTY_BALANCER_HOST_PORT:-8080}:8080"
     read_only: true
+    # Runtime journal and writer lock are the only persistent writable paths.
+    volumes:
+      - runtime-state:/app/state
     tmpfs:
       - /tmp:mode=1777,size=16m
     cap_drop:
@@ -16,3 +19,6 @@ services:
     mem_limit: 512m
     restart: unless-stopped
     stop_grace_period: 40s
+
+volumes:
+  runtime-state:
