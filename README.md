@@ -402,7 +402,7 @@ docker compose -f deploy/compose.yaml up --build
 curl http://127.0.0.1:8080/
 ```
 
-The sample image serves the included static site. The Compose file binds only to host loopback, runs as UID 10001, drops Linux capabilities, uses a read-only root filesystem, and applies container resource limits. Adapt the image configuration and network exposure deliberately before routing application traffic.
+The sample image serves the included static site. The Compose file binds only to host loopback, runs as UID 10001, drops Linux capabilities, uses a read-only root filesystem, and applies container resource limits. Adapt the image configuration and network exposure deliberately before routing application traffic. The named `runtime-state` volume keeps `/app/state` writable for UID 10001 and preserves the journal across container recreation. Keep this volume when stopping or upgrading the stack.
 
 ### Linux service
 
